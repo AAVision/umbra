@@ -1,0 +1,22 @@
+[package]
+name = "umbra_core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde = { workspace = true }
+serde_json.workspace = true
+rand.workspace = true
+chacha20poly1305.workspace = true
+argon2.workspace = true
+ml-kem.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+rayon.workspace = true
+data-encoding.workspace = true
+filetime.workspace = true
+xattr.workspace = true
+bincode.workspace = true
+crc32fast.workspace = true

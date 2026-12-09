@@ -1,0 +1,19 @@
+[package]
+name = "umbra-gui"
+version = "0.1.0"
+edition = "2021"
+description = "umbra desktop GUI"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+umbra_core = { path = "../../core" }
+
+[features]
+# default Tauri custom-protocol for production builds
+custom-protocol = ["tauri/custom-protocol"]

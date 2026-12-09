@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = ["core", "cli"]
+# The Tauri GUI is a standalone crate (needs system WebKit to build); excluded
+# so `cargo build`/`test` on the core workspace stays lean. Build it from gui/.
+exclude = ["gui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/ali-alachkar/umbra"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+ml-kem = "0.2"
+sha2 = "0.10"
+zeroize = "1"
+rayon = "1"
+data-encoding = "2"
+filetime = "0.2"
+xattr = "1"
+bincode = "1"
+crc32fast = "1"
+clap = { version = "4", features = ["derive"] }
