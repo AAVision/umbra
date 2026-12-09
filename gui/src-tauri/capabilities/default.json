@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Enables the core IPC so the umbra window can call the Rust commands.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:default"]
 }

@@ -113,6 +113,7 @@ fn suggested_folder() -> Option<String> {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             generate_holder,
             hide,
