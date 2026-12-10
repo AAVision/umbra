@@ -4,7 +4,10 @@
   "version": "0.1.0",
   "identifier": "dev.umbra.app",
   "build": {
-    "frontendDist": "../dist"
+    "frontendDist": "../out",
+    "devUrl": "http://localhost:3000",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
     "withGlobalTauri": true,
