@@ -78,25 +78,11 @@ impl FsCarrier for TimestampCarrier {
         (payload_bits / 8) as usize
     }
 
-    fn embed(&self, files: &[PathBuf], data: &[u8]) -> Result<()> {
+    fn embed(&self, files: &[PathBuf], data: &[u8]) -> Result<Vec<PathBuf>> {
         let files = Self::sorted(files);
         let bits = bytes_to_bits(data);
-        let need_files = bits.len().div_ceil(self.bits_per_file as usize);
-        if need_files > files.len() {
-            return Err(anyhow!(
-                "timestamp carrier: need {} files for {} bytes, only {} available",
-                need_files,
-                data.len(),
-                files.len()
-            ));
-        }
-
-        // Snapshot originals for the files we will touch (for restore-on-failure).
-        let mut originals: Vec<(PathBuf, FileTime)> = Vec::with_capacity(need_files);
-        for f in files.iter().take(need_files) {
-            let meta = fs::metadata(f).map_err(|e| anyhow!("stat {}: {e}", f.display()))?;
-            originals.push((f.clone(), FileTime::from_last_modification_time(&meta)));
-        }
+        let bpf = self.bits_per_file as usize;
+        let need_files = bits.len().div_ceil(bpf);
 
         let restore = |originals: &[(PathBuf, FileTime)]| {
             for (f, ft) in originals {
@@ -104,31 +90,47 @@ impl FsCarrier for TimestampCarrier {
             }
         };
 
-        // Write bits into the nanosecond field, preserving whole seconds.
-        for (i, (f, orig)) in originals.iter().enumerate() {
-            let start = i * self.bits_per_file as usize;
-            let mut value: u32 = 0;
-            for j in 0..self.bits_per_file as usize {
-                let bit = bits.get(start + j).copied().unwrap_or(false);
-                value = (value << 1) | bit as u32;
+        // Walk files in order; write into the nanosecond field, preserving whole
+        // seconds. Skip any file we can't read/write (permission, protected, ...).
+        let mut originals: Vec<(PathBuf, FileTime)> = Vec::new();
+        let mut used: Vec<PathBuf> = Vec::new();
+        for f in &files {
+            if used.len() >= need_files {
+                break;
             }
-            let secs = orig.unix_seconds();
-            if let Err(e) = set_file_mtime(f, FileTime::from_unix_time(secs, value)) {
-                restore(&originals);
-                return Err(anyhow!("set mtime {}: {e}", f.display()));
+            let meta = match fs::metadata(f) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let orig = FileTime::from_last_modification_time(&meta);
+            let start = used.len() * bpf;
+            let mut value: u32 = 0;
+            for j in 0..bpf {
+                value = (value << 1) | bits.get(start + j).copied().unwrap_or(false) as u32;
+            }
+            match set_file_mtime(f, FileTime::from_unix_time(orig.unix_seconds(), value)) {
+                Ok(()) => {
+                    originals.push((f.clone(), orig));
+                    used.push(f.clone());
+                }
+                Err(_) => continue, // unwritable file — skip it
             }
         }
 
-        // Verify round-trip; restore everything on any mismatch.
-        match self.extract(&files) {
-            Ok(recovered) if recovered == data => Ok(()),
-            Ok(_) => {
+        if used.len() < need_files {
+            restore(&originals);
+            return Err(anyhow!(
+                "not enough writable files in the folder: hiding {} bytes needs {} files that accept changes, but only {} did (others are read-only or protected)",
+                data.len(), need_files, used.len()
+            ));
+        }
+
+        // Verify round-trip against exactly the files used.
+        match self.extract(&used) {
+            Ok(recovered) if recovered == data => Ok(used),
+            _ => {
                 restore(&originals);
-                Err(anyhow!("timestamp carrier verify failed: round-trip mismatch — restored"))
-            }
-            Err(e) => {
-                restore(&originals);
-                Err(anyhow!("timestamp carrier verify failed: {e} — restored"))
+                Err(anyhow!("timestamp carrier verify failed — restored"))
             }
         }
     }

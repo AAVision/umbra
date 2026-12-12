@@ -180,38 +180,22 @@ pub fn hide(
         }
         Scheme::Ntfs => {
             let files = regular_files_in(target_dir)?;
-            let carrier = AdsCarrier::new();
-            if carrier.capacity(&files) < pkg_bytes.len() {
-                return Err(anyhow!("NTFS ADS carrier unavailable or folder empty (Windows + NTFS only)"));
+            if files.is_empty() {
+                return Err(anyhow!("the folder has no files to use (NTFS streams need at least one file)"));
             }
-            carrier.embed(&files, &pkg_bytes)?;
-            files.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+            let used = AdsCarrier::new().embed(&files, &pkg_bytes)?;
+            used.iter().map(|p| p.to_string_lossy().into_owned()).collect()
         }
         Scheme::Timestamps => {
             let files = regular_files_in(target_dir)?;
-            let carrier = TimestampCarrier::new();
-            if carrier.capacity(&files) < pkg_bytes.len() {
-                return Err(anyhow!(
-                    "not enough files in folder: timestamp carrier holds {} bytes, need {}",
-                    carrier.capacity(&files),
-                    pkg_bytes.len()
-                ));
-            }
-            carrier.embed(&files, &pkg_bytes)?;
-            files.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+            // embed skips unwritable files and returns exactly the ones it used.
+            let used = TimestampCarrier::new().embed(&files, &pkg_bytes)?;
+            used.iter().map(|p| p.to_string_lossy().into_owned()).collect()
         }
         Scheme::Xattr => {
             let files = regular_files_in(target_dir)?;
-            let carrier = XattrCarrier::new();
-            if carrier.capacity(&files) < pkg_bytes.len() {
-                return Err(anyhow!(
-                    "not enough files in folder: xattr carrier holds {} bytes, need {}",
-                    carrier.capacity(&files),
-                    pkg_bytes.len()
-                ));
-            }
-            carrier.embed(&files, &pkg_bytes)?;
-            files.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+            let used = XattrCarrier::new().embed(&files, &pkg_bytes)?;
+            used.iter().map(|p| p.to_string_lossy().into_owned()).collect()
         }
     };
 

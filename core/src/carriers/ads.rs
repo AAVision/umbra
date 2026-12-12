@@ -46,7 +46,7 @@ impl FsCarrier for AdsCarrier {
         }
     }
 
-    fn embed(&self, files: &[PathBuf], data: &[u8]) -> Result<()> {
+    fn embed(&self, files: &[PathBuf], data: &[u8]) -> Result<Vec<PathBuf>> {
         if platform::current() != Os::Windows {
             return Err(anyhow!("NTFS alternate data streams are only available on Windows"));
         }
@@ -56,7 +56,7 @@ impl FsCarrier for AdsCarrier {
         std::fs::write(&stream, data).map_err(|e| anyhow!("write ADS: {e}"))?;
 
         match std::fs::read(&stream) {
-            Ok(r) if r == data => Ok(()),
+            Ok(r) if r == data => Ok(vec![host.clone()]),
             other => {
                 // restore
                 match old {

@@ -23,11 +23,19 @@ use crate::platform::{self, Os};
 use anyhow::{anyhow, Result};
 use std::path::PathBuf;
 
-/// Payload bytes stored per file (one attribute each). Kept at 2048 so the
-/// attribute value stays within the tightest common limit (ext4 packs an inode's
-/// whole xattr set into one ~4 KB block); macOS APFS allows far more.
-const CHUNK: usize = 2048;
 const HDR: usize = 8; // index(u32) + total(u32)
+
+/// Payload bytes stored per file (one attribute each), chosen per-OS:
+/// ext4 packs an inode's whole xattr set into one ~4 KB block, so Linux stays
+/// small; macOS/APFS allows much larger attributes, so we use a bigger chunk
+/// there (far fewer files needed for large payloads). Extraction reads whatever
+/// size each attribute holds, so this is backward-compatible.
+fn chunk_size() -> usize {
+    match platform::current() {
+        Os::MacOs => 16 * 1024,
+        _ => 2048,
+    }
+}
 
 fn attr_name() -> &'static str {
     // Linux requires the `user.` namespace for unprivileged attributes; macOS
@@ -64,10 +72,10 @@ impl FsCarrier for XattrCarrier {
     }
 
     fn capacity(&self, files: &[PathBuf]) -> usize {
-        files.len() * CHUNK
+        files.len() * chunk_size()
     }
 
-    fn embed(&self, files: &[PathBuf], data: &[u8]) -> Result<()> {
+    fn embed(&self, files: &[PathBuf], data: &[u8]) -> Result<Vec<PathBuf>> {
         if !platform::supports_xattr() {
             return Err(anyhow!("extended attributes are not supported on this OS"));
         }
@@ -79,58 +87,55 @@ impl FsCarrier for XattrCarrier {
         let pieces: Vec<&[u8]> = if data.is_empty() {
             vec![&data[0..0]]
         } else {
-            data.chunks(CHUNK).collect()
+            data.chunks(chunk_size()).collect()
         };
         let total = pieces.len();
-        if total > files.len() {
-            return Err(anyhow!(
-                "xattr carrier: need {} files for {} bytes, only {} available",
-                total,
-                data.len(),
-                files.len()
-            ));
-        }
-
-        // Snapshot originals (Some(value) if the attr already existed, else None).
-        let mut originals: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::with_capacity(total);
-        for f in files.iter().take(total) {
-            let existing = xattr::get(f, name).ok().flatten();
-            originals.push((f.clone(), existing));
-        }
 
         let restore = |originals: &[(PathBuf, Option<Vec<u8>>)]| {
             for (f, orig) in originals {
                 match orig {
-                    Some(v) => {
-                        let _ = xattr::set(f, name, v);
-                    }
-                    None => {
-                        let _ = xattr::remove(f, name);
-                    }
+                    Some(v) => { let _ = xattr::set(f, name, v); }
+                    None => { let _ = xattr::remove(f, name); }
                 }
             }
         };
 
-        for (i, (f, _)) in originals.iter().enumerate() {
+        // Walk files in order, writing one chunk each; skip any file we can't
+        // write an attribute to (permission denied, protected, read-only, ...).
+        let mut originals: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+        let mut used: Vec<PathBuf> = Vec::new();
+        for f in &files {
+            if used.len() >= total {
+                break;
+            }
+            let i = used.len();
             let mut value = Vec::with_capacity(HDR + pieces[i].len());
             value.extend_from_slice(&(i as u32).to_be_bytes());
             value.extend_from_slice(&(total as u32).to_be_bytes());
             value.extend_from_slice(pieces[i]);
-            if let Err(e) = xattr::set(f, name, &value) {
-                restore(&originals);
-                return Err(anyhow!("set xattr on {}: {e}", f.display()));
+            let orig = xattr::get(f, name).ok().flatten();
+            match xattr::set(f, name, &value) {
+                Ok(()) => {
+                    originals.push((f.clone(), orig));
+                    used.push(f.clone());
+                }
+                Err(_) => continue, // unwritable file — skip it
             }
         }
 
-        match self.extract(&files) {
-            Ok(rec) if rec == data => Ok(()),
-            Ok(_) => {
+        if used.len() < total {
+            restore(&originals);
+            return Err(anyhow!(
+                "not enough writable files in the folder: hiding {} bytes needs {} files, but only {} accept data (others are read-only or protected). Pick a folder with more files, or use the File option to hide inside one PDF/PNG/ZIP.",
+                data.len(), total, used.len()
+            ));
+        }
+
+        match self.extract(&used) {
+            Ok(rec) if rec == data => Ok(used),
+            _ => {
                 restore(&originals);
-                Err(anyhow!("xattr carrier verify failed: round-trip mismatch — restored"))
-            }
-            Err(e) => {
-                restore(&originals);
-                Err(anyhow!("xattr carrier verify failed: {e} — restored"))
+                Err(anyhow!("xattr carrier verify failed — restored"))
             }
         }
     }

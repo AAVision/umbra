@@ -39,9 +39,10 @@ pub trait FsCarrier {
     /// Payload bytes these files can hold.
     fn capacity(&self, files: &[PathBuf]) -> usize;
 
-    /// Hide `data` across `files`. On any failure the files must be restored to
-    /// their original state (no partial, corrupting writes).
-    fn embed(&self, files: &[PathBuf], data: &[u8]) -> Result<()>;
+    /// Hide `data` across `files`, returning the files actually used (unwritable
+    /// or protected files are skipped). On any failure the touched files must be
+    /// restored to their original state (no partial, corrupting writes).
+    fn embed(&self, files: &[PathBuf], data: &[u8]) -> Result<Vec<PathBuf>>;
 
     /// Recover the hidden payload from `files`.
     fn extract(&self, files: &[PathBuf]) -> Result<Vec<u8>>;

@@ -104,53 +104,6 @@ function PathField({ value, onChange, placeholder, pick }: { value: string; onCh
     </div>
   );
 }
-type Opt = { value: string; label: string; hint?: string };
-function SearchSelect({ value, onChange, options, placeholder }: { value: string; onChange: (v: string) => void; options: Opt[]; placeholder?: string }) {
-  const [open, setOpen] = useState(false);
-  const [q, setQ] = useState("");
-  const ref = React.useRef<HTMLDivElement>(null);
-  React.useEffect(() => {
-    function onDoc(e: MouseEvent) { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); }
-    document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, []);
-  const cur = options.find((o) => o.value === value);
-  const filtered = options.filter((o) => (o.label + " " + (o.hint || "")).toLowerCase().includes(q.toLowerCase()));
-  return (
-    <div className="sselect" ref={ref}>
-      <button type="button" className={"sselect-field" + (open ? " open" : "")} onClick={() => setOpen((o) => !o)}>
-        <span className="cv">
-          <span className="cl">{cur ? cur.label : (placeholder || "Select…")}</span>
-          {cur?.hint && <span className="ch">{cur.hint}</span>}
-        </span>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m6 9 6 6 6-6" /></svg>
-      </button>
-      {open && (
-        <div className="sselect-pop">
-          <input className="sselect-search" autoFocus placeholder="search carriers…" value={q} onChange={(e) => setQ(e.target.value)} />
-          <div className="sselect-list">
-            {filtered.length === 0 && <div className="sselect-empty">no match</div>}
-            {filtered.map((o) => (
-              <div key={o.value} className={"sselect-opt" + (o.value === value ? " on" : "")} onClick={() => { onChange(o.value); setOpen(false); setQ(""); }}>
-                <div className="ol">{o.label}</div>{o.hint && <div className="oh">{o.hint}</div>}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-const CARRIERS: Opt[] = [
-  { value: "unicode", label: "Unicode — invisible text", hint: "easiest · self-contained · survives copy/paste" },
-  { value: "eof-append", label: "EOF append — after a file's end", hint: "robust · survives copy & email" },
-  { value: "png", label: "PNG — inside a PNG image", hint: "robust · image stays valid · needs a host .png" },
-  { value: "zip", label: "ZIP — inside a ZIP archive", hint: "robust · archive still opens · needs a host .zip" },
-  { value: "pdf", label: "PDF — inside a PDF", hint: "robust · renders normally · needs a host .pdf" },
-  { value: "xattr", label: "Xattr — file attributes", hint: "stealthy · mac/linux · stripped by email" },
-  { value: "timestamps", label: "Timestamps — file times", hint: "stealthiest · fragile · local only" },
-  { value: "ntfs-ads", label: "NTFS ADS — data streams", hint: "windows only · local" },
-];
 function VaultFields({ path, setPath, master, setMaster }: { path: string; setPath: (v: string) => void; master: string; setMaster: (v: string) => void }) {
   return (
     <>
@@ -170,14 +123,6 @@ function deriveMeta(path: string) {
   const dot = base.lastIndexOf(".");
   return dot > 0 ? { name: base.slice(0, dot), type: base.slice(dot + 1).toLowerCase() } : { name: base, type: "bin" };
 }
-const FILE_CARRIERS = ["eof-append", "png", "zip", "pdf"];
-const FS_CARRIERS = ["xattr", "timestamps", "ntfs-ads"];
-function warnFor(scheme: string): ReactNode {
-  if (FS_CARRIERS.includes(scheme)) return <>Spreads data across the <b>files in the folder</b>. Deleting, moving, or editing <b>any</b> file there destroys the hidden data.</>;
-  if (FILE_CARRIERS.includes(scheme)) return <>Data lives in the <b>host file</b>. Deleting, moving, or re-saving it destroys the hidden data.</>;
-  return <>A note file is created in the folder. Deleting or editing it destroys the hidden data.</>;
-}
-
 /* ---------- HOW TO ---------- */
 function HowTo({ go }: { go: (v: View) => void }) {
   return (
@@ -250,69 +195,90 @@ function Keys() {
 }
 
 /* ---------- HIDE ---------- */
+function extOf(p: string) { const b = p.split(/[\\/]/).pop() || ""; const d = b.lastIndexOf("."); return d > 0 ? b.slice(d + 1).toLowerCase() : ""; }
+function parentOf(p: string) { const m = p.replace(/[\\/][^\\/]*$/, ""); return m || p; }
+function schemeForFile(p: string) { const e = extOf(p); return e === "pdf" ? "pdf" : e === "png" ? "png" : (e === "zip" || e === "jar") ? "zip" : "eof-append"; }
+
 function Hide() {
   const [input, setInput] = useState("");
   const [name, setName] = useState("");
   const [ftype, setFtype] = useState("");
-  const [scheme, setScheme] = useState("unicode");
-  const [target, setTarget] = useState("");
-  const [host, setHost] = useState("");
+  const [dest, setDest] = useState("");
+  const [destKind, setDestKind] = useState<"file" | "folder" | "">("");
   const [vaultPath, setVaultPath] = useState("");
   const [master, setMaster] = useState("");
   const [loading, setLoading] = useState(false);
-  const [out, setOut] = useState<{ id: string; secs: string } | null>(null);
+  const [out, setOut] = useState<{ id: string; secs: string; how: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   async function onFile(v: string) {
     setInput(v);
     if (v) { const m = deriveMeta(v); setName(m.name); setFtype(m.type); }
-    if (v && !target) { try { const s = await invoke<string | null>("suggested_folder"); if (s) setTarget(s); } catch {} }
+  }
+  async function pickDest(kind: "file" | "folder") {
+    const p = await pickPath(kind === "folder" ? "dir" : "file");
+    if (p) { setDest(p); setDestKind(kind); }
   }
   async function run() {
     setLoading(true); setOut(null); setErr(null);
     const t0 = performance.now();
     try {
+      // Decide carrier + destination from what the user picked.
+      let scheme: string, target: string, host: string | null, how: string;
+      if (destKind === "file" && dest) {
+        scheme = schemeForFile(dest); host = dest; target = parentOf(dest);
+        how = `inside your file (${scheme})`;
+      } else {
+        let folder = destKind === "folder" && dest ? dest : (await invoke<string | null>("suggested_folder"));
+        if (!folder) throw "Pick a folder to hide in.";
+        scheme = await invoke<string>("folder_scheme"); host = null; target = folder;
+        how = destKind === "folder" ? `scattered across files in the folder (${scheme})` : `scattered across a folder umbra chose: ${folder} (${scheme})`;
+      }
       const id = await invoke<string>("vault_hide", {
         input: input.trim(), name: name.trim() || "payload", ftype: ftype.trim() || "bin",
-        scheme, target: target.trim(), host: host.trim() || null, vaultPath: vaultPath.trim(), master,
+        scheme, target, host, vaultPath: vaultPath.trim(), master,
       });
-      setOut({ id, secs: ((performance.now() - t0) / 1000).toFixed(1) }); pushToast("Hidden", "ok");
+      setOut({ id, secs: ((performance.now() - t0) / 1000).toFixed(1), how }); pushToast("Hidden", "ok");
     } catch (e) { setErr("Error: " + e); pushToast("Hide failed", "err"); }
     finally { setLoading(false); }
   }
 
+  const destHint = destKind === "file"
+    ? <>Hides inside this file (its type picks the method). <b>Deleting or re-saving it destroys the hidden data.</b></>
+    : destKind === "folder"
+      ? <>Scatters encrypted chunks across the files in this folder — contents untouched. <b>Deleting, moving, or editing any file there destroys the hidden data.</b></>
+      : <>Pick a <b>file</b> to hide inside it, or a <b>folder</b> to scatter across its files. Leave empty and umbra picks a folder for you.</>;
+
   return (
     <div className="view">
-      <Head title="Hide a file" sub="Encrypt, split across 3 holders, and tuck it into a carrier." />
+      <Head title="Hide a file" sub="Encrypt, split across 3 holders, and tuck it away." />
       <div className="card">
         <Sect n={1}>What to hide</Sect>
-        <PathField value={input} onChange={onFile} placeholder="choose a file…" pick="file" />
+        <PathField value={input} onChange={onFile} placeholder="choose the file to hide…" pick="file" />
         <div className="grid2">
           <div><label>Name (auto)</label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="secret" /></div>
           <div><label>Type (auto)</label><input value={ftype} onChange={(e) => setFtype(e.target.value)} placeholder="pdf" /></div>
         </div>
 
-        <Sect n={2}>Carrier — where it hides</Sect>
-        <SearchSelect value={scheme} onChange={setScheme} options={CARRIERS} placeholder="choose a carrier…" />
-        {FILE_CARRIERS.includes(scheme) && (
-          <div><label>Host file to hide inside — required</label><PathField value={host} onChange={setHost} placeholder={`choose a host .${scheme === "eof-append" ? "file" : scheme} to hide inside…`} pick="file" /></div>
-        )}
+        <Sect n={2}>Where to hide it</Sect>
+        <div className="ig">
+          <input value={dest} readOnly placeholder="pick a file or a folder (optional)…" />
+          <button className="browse" type="button" onClick={() => pickDest("file")}>{I.file}File</button>
+          <button className="browse" type="button" onClick={() => pickDest("folder")}>{I.folder}Folder</button>
+        </div>
         <div className="warn" style={{ marginTop: 12 }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" /></svg>
-          <div className="t">{warnFor(scheme)}</div>
+          <div className="t">{destHint}</div>
         </div>
 
-        <Sect n={3}>Target folder</Sect>
-        <PathField value={target} onChange={setTarget} placeholder="choose a folder…" pick="dir" />
-
-        <Sect n={4}>Your vault</Sect>
+        <Sect n={3}>Your vault</Sect>
         <VaultFields path={vaultPath} setPath={setVaultPath} master={master} setMaster={setMaster} />
 
         <GoBtn loading={loading} label="Hide file" busy="Hiding… (a few seconds)" onClick={run} />
         {out && <div className="res ok">
           <div className="lab">Umbra ID — <b>save this</b> (needed to recover · unrecoverable if lost)</div>
           <div className="idbox"><code>{out.id}</code><button className="copy" type="button" onClick={async () => { if (await copyText(out.id)) pushToast("Copied", "ok"); }}>Copy</button></div>
-          <div className="elapsed">✓ hidden in {out.secs}s</div>
+          <div className="elapsed">✓ hidden {out.how} in {out.secs}s</div>
         </div>}
         {err && <div className="res err"><div className="lab">Result</div><div className="msg err">{err}</div></div>}
       </div>

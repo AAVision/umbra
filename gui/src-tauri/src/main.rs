@@ -233,6 +233,15 @@ async fn vault_reveal(id: String, out: String, ftype: String, vault_path: String
     .await
 }
 
+/// The folder-scatter carrier appropriate for this OS.
+#[tauri::command]
+fn folder_scheme() -> String {
+    match umbra_core::platform::current() {
+        umbra_core::platform::Os::Windows => "ntfs-ads".into(),
+        _ => "xattr".into(),
+    }
+}
+
 #[tauri::command]
 fn suggested_folder() -> Option<String> {
     umbra_core::platform::suggested_target_dirs()
@@ -253,6 +262,7 @@ fn main() {
             vault_save,
             vault_hide,
             vault_reveal,
+            folder_scheme,
             suggested_folder
         ])
         .run(tauri::generate_context!())
