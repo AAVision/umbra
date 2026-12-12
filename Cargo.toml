@@ -5,6 +5,11 @@ members = ["core", "cli"]
 # so `cargo build`/`test` on the core workspace stays lean. Build it from gui/.
 exclude = ["gui"]
 
+# Optimize dependencies (Argon2id, ML-KEM) even in dev/test so key derivation
+# isn't ~10x slower in debug builds. Our own crates stay fast to compile.
+[profile.dev.package."*"]
+opt-level = 3
+
 [workspace.package]
 version = "0.1.0"
 edition = "2021"

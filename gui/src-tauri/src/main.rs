@@ -32,6 +32,19 @@ where
         .map_err(|e| format!("background task failed: {e}"))?
 }
 
+/// Ensure the output path ends with the original file extension.
+fn with_extension(out: &str, ftype: &str) -> PathBuf {
+    let mut p = PathBuf::from(out);
+    let want = ftype.trim_start_matches('.').to_lowercase();
+    if !want.is_empty() {
+        let cur = p.extension().and_then(|e| e.to_str()).map(|s| s.to_lowercase());
+        if cur.as_deref() != Some(want.as_str()) {
+            p.set_extension(&want);
+        }
+    }
+    p
+}
+
 #[tauri::command]
 async fn generate_holder(name: String, out_dir: String) -> Result<serde_json::Value, String> {
     offload(move || {
@@ -114,8 +127,9 @@ async fn reveal(
             .collect();
 
         let rec = orchestrator::reveal(&id, &refs, &ftype).map_err(|e| e.to_string())?;
-        std::fs::write(&out, &rec.data).map_err(|e| e.to_string())?;
-        Ok(format!("Recovered '{}' ({} bytes) -> {}", rec.name, rec.data.len(), out))
+        let out_path = with_extension(&out, &ftype);
+        std::fs::write(&out_path, &rec.data).map_err(|e| e.to_string())?;
+        Ok(format!("Recovered '{}' ({} bytes) -> {}", rec.name, rec.data.len(), out_path.display()))
     })
     .await
 }
@@ -124,6 +138,97 @@ async fn reveal(
 async fn scan(path: String) -> Result<umbra_core::detect::Report, String> {
     offload(move || {
         umbra_core::detect::scan_path(std::path::Path::new(&path)).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultHolderIn {
+    name: String,
+    pub_path: String,
+    sec_path: String,
+    passphrase: String,
+}
+
+/// Generate 3 fresh keypairs and save them straight into one encrypted vault.
+/// Keys are never written as loose files — they live only inside the vault.
+#[tauri::command]
+async fn vault_create(path: String, master: String) -> Result<String, String> {
+    offload(move || {
+        if master.len() < 6 {
+            return Err("Master passphrase is too short — use at least 6 characters.".into());
+        }
+        let v = umbra_core::vault::Vault::generate(3);
+        v.save_file(std::path::Path::new(&path), master.as_bytes())
+            .map_err(|e| format!("Couldn't save the vault to '{}': {}. Check the folder exists and is writable.", path, e))?;
+        Ok(format!("Created 3 keys and saved them in the vault → {}", path))
+    })
+    .await
+}
+
+/// Bundle existing holder keypairs (+ passphrases) into one encrypted vault file.
+#[tauri::command]
+async fn vault_save(path: String, master: String, holders: Vec<VaultHolderIn>) -> Result<String, String> {
+    offload(move || {
+        let mut v = umbra_core::vault::Vault::default();
+        for h in &holders {
+            let public = std::fs::read(&h.pub_path).map_err(|e| e.to_string())?;
+            let secret = std::fs::read(&h.sec_path).map_err(|e| e.to_string())?;
+            v.holders.push(umbra_core::vault::VaultHolder {
+                name: h.name.clone(), public, secret, passphrase: h.passphrase.clone(),
+            });
+        }
+        v.save_file(std::path::Path::new(&path), master.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(format!("Vault saved with {} holders → {}", v.holders.len(), path))
+    })
+    .await
+}
+
+/// Hide using keys loaded from a vault (master passphrase unlocks all 3).
+#[tauri::command]
+async fn vault_hide(
+    input: String, name: String, ftype: String, scheme: String, target: String,
+    host: Option<String>, vault_path: String, master: String,
+) -> Result<String, String> {
+    offload(move || {
+        if vault_path.trim().is_empty() { return Err("Choose your key vault file first.".into()); }
+        if target.trim().is_empty() { return Err("Choose a target folder to hide the data in.".into()); }
+        if input.trim().is_empty() { return Err("Choose the file you want to hide.".into()); }
+        let v = umbra_core::vault::Vault::load_file(std::path::Path::new(&vault_path), master.as_bytes())
+            .map_err(|e| format!("Couldn't open the vault: {}. Check the vault file and master passphrase.", e))?;
+        let payload = std::fs::read(&input)
+            .map_err(|e| format!("Couldn't read the file to hide '{}': {}.", input, e))?;
+        let scheme = Scheme::from_tag(&scheme).map_err(|e| format!("Unknown carrier '{}': {}.", scheme, e))?;
+        let refs: Vec<HolderPublic> = v.holders.iter()
+            .map(|h| HolderPublic { public_key: &h.public, passphrase: h.passphrase.as_bytes() }).collect();
+        let host_pb = host.map(PathBuf::from);
+        let id = orchestrator::hide(&payload, &name, &ftype, &refs, scheme, &PathBuf::from(&target), host_pb.as_deref())
+            .map_err(|e| format!("Hiding failed: {}.", e))?;
+        Ok(id.to_token())
+    })
+    .await
+}
+
+/// Reveal using keys loaded from a vault.
+#[tauri::command]
+async fn vault_reveal(id: String, out: String, ftype: String, vault_path: String, master: String) -> Result<String, String> {
+    offload(move || {
+        if id.trim().is_empty() { return Err("Paste your Umbra ID (UMB1-…) first.".into()); }
+        if out.trim().is_empty() { return Err("Choose where to save the recovered file.".into()); }
+        let v = umbra_core::vault::Vault::load_file(std::path::Path::new(&vault_path), master.as_bytes())
+            .map_err(|e| format!("Couldn't open the vault: {}. Check the vault file and master passphrase.", e))?;
+        let id = UmbraId::parse(&id)
+            .map_err(|e| format!("That Umbra ID looks invalid: {}. It should start with 'UMB1-'.", e))?;
+        let refs: Vec<HolderSecret> = v.holders.iter()
+            .map(|h| HolderSecret { secret_key: &h.secret, passphrase: h.passphrase.as_bytes() }).collect();
+        let rec = orchestrator::reveal(&id, &refs, &ftype)
+            .map_err(|e| format!("Recovery failed: {}. Check the ID, the vault, and that the file type matches.", e))?;
+        // Save with the original file extension.
+        let out_path = with_extension(&out, &ftype);
+        std::fs::write(&out_path, &rec.data)
+            .map_err(|e| format!("Recovered the data but couldn't write '{}': {}.", out_path.display(), e))?;
+        Ok(format!("Recovered '{}' ({} bytes) -> {}", rec.name, rec.data.len(), out_path.display()))
     })
     .await
 }
@@ -144,6 +249,10 @@ fn main() {
             hide,
             reveal,
             scan,
+            vault_create,
+            vault_save,
+            vault_hide,
+            vault_reveal,
             suggested_folder
         ])
         .run(tauri::generate_context!())

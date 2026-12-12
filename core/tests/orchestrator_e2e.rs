@@ -114,6 +114,28 @@ fn eof_append_hide_reveal_keeps_host_prefix() {
 }
 
 #[test]
+fn pdf_carrier_requires_a_host() {
+    let (kps, ps) = keypairs();
+    let pubs: Vec<HolderPublic> = kps.iter().zip(&ps)
+        .map(|(k, p)| HolderPublic { public_key: &k.public, passphrase: p }).collect();
+    let dir = TempDir::new("pdfhost");
+
+    // No host -> clean error, and NO file created in the folder.
+    let err = hide(b"x", "doc", "txt", &pubs, Scheme::Pdf, &dir.path, None).err().expect("no-host should error");
+    assert!(err.to_string().to_lowercase().contains("host"));
+    assert_eq!(std::fs::read_dir(&dir.path).unwrap().count(), 0, "no file should be created");
+
+    // With a real host it works.
+    let host = dir.path.join("doc.pdf");
+    std::fs::write(&host, b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n9\n%%EOF\n").unwrap();
+    let id = hide(b"inside a real pdf", "doc", "txt", &pubs, Scheme::Pdf, &dir.path, Some(&host)).unwrap();
+    let secs: Vec<HolderSecret> = kps.iter().zip(&ps)
+        .map(|(k, p)| HolderSecret { secret_key: &k.secret, passphrase: p }).collect();
+    assert_eq!(reveal(&id, &secs, "txt").unwrap().data, b"inside a real pdf");
+    registry::remove(&id).unwrap();
+}
+
+#[test]
 fn wrong_type_rejected_end_to_end() {
     let (kps, ps) = keypairs();
     let pubs: Vec<HolderPublic> = kps.iter().zip(&ps)

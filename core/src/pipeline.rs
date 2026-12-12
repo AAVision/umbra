@@ -215,11 +215,8 @@ pub fn unpack(
 
     let want = expected_type.trim_start_matches('.').to_lowercase();
     if want != manifest.payload_type {
-        return Err(anyhow!(
-            "file type mismatch: you declared '{}', but the hidden file is '{}'",
-            want,
-            manifest.payload_type
-        ));
+        // Deliberately generic: do NOT reveal the stored file type.
+        return Err(anyhow!("the declared file type does not match the hidden file"));
     }
 
     let mut decrypted: Vec<(u32, Vec<u8>)> = pkg
@@ -287,7 +284,9 @@ mod tests {
         let (kps, ps) = holders();
         let (pkg, id) = pack(b"%PDF-1.7...", "doc", "pdf", &pubs(&kps, &ps), DEFAULT_CHUNK_SIZE).unwrap();
         let err = unpack(&pkg, &secs(&kps, &ps), &id, "txt").unwrap_err();
-        assert!(err.to_string().contains("file type mismatch"));
+        assert!(err.to_string().contains("does not match"));
+        // the error must NOT leak the real stored type
+        assert!(!err.to_string().contains("pdf"));
         // correct type works
         assert!(unpack(&pkg, &secs(&kps, &ps), &id, "pdf").is_ok());
     }

@@ -28,6 +28,7 @@ pub mod platform;
 pub mod registry;
 pub mod rollback;
 pub mod sharing;
+pub mod vault;
 
 /// Crate version, surfaced to the CLI/GUI.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

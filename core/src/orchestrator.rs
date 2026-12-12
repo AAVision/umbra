@@ -108,6 +108,19 @@ fn regular_files_in(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
+/// Require a host file for a file-carrier (never auto-creates one).
+fn require_host<'a>(scheme: Scheme, host: Option<&'a Path>) -> Result<&'a Path> {
+    host.ok_or_else(|| {
+        let what = match scheme {
+            Scheme::Pdf => "a host .pdf file",
+            Scheme::Png => "a host .png image",
+            Scheme::Zip => "a host .zip archive",
+            _ => "a host file",
+        };
+        anyhow!("Choose {} to hide the data inside (this carrier hides inside an existing file).", what)
+    })
+}
+
 fn cover_text() -> &'static str {
     "Thanks for sending this over. I went through the notes and everything looks \
 consistent with what we discussed earlier in the week. Let's regroup after the \
@@ -138,28 +151,28 @@ pub fn hide(
             vec![path.to_string_lossy().into_owned()]
         }
         Scheme::EofAppend => {
-            let host = host.ok_or_else(|| anyhow!("eof-append needs a host file (--host)"))?;
+            let host = require_host(scheme, host)?;
             let original = std::fs::read(host).map_err(|e| anyhow!("read host {}: {e}", host.display()))?;
             let stego = embed_verified(&AppendCarrier, &original, &pkg_bytes)?;
             atomic_write(host, &stego)?;
             vec![host.to_string_lossy().into_owned()]
         }
         Scheme::Pdf => {
-            let host = host.ok_or_else(|| anyhow!("pdf carrier needs a host .pdf (--host)"))?;
+            let host = require_host(scheme, host)?;
             let original = std::fs::read(host).map_err(|e| anyhow!("read host {}: {e}", host.display()))?;
             let stego = embed_verified(&PdfCarrier, &original, &pkg_bytes)?;
             atomic_write(host, &stego)?;
             vec![host.to_string_lossy().into_owned()]
         }
         Scheme::Png => {
-            let host = host.ok_or_else(|| anyhow!("png carrier needs a host .png (--host)"))?;
+            let host = require_host(scheme, host)?;
             let original = std::fs::read(host).map_err(|e| anyhow!("read host {}: {e}", host.display()))?;
             let stego = embed_verified(&PngCarrier, &original, &pkg_bytes)?;
             atomic_write(host, &stego)?;
             vec![host.to_string_lossy().into_owned()]
         }
         Scheme::Zip => {
-            let host = host.ok_or_else(|| anyhow!("zip carrier needs a host .zip (--host)"))?;
+            let host = require_host(scheme, host)?;
             let original = std::fs::read(host).map_err(|e| anyhow!("read host {}: {e}", host.display()))?;
             let stego = embed_verified(&ZipCarrier, &original, &pkg_bytes)?;
             atomic_write(host, &stego)?;

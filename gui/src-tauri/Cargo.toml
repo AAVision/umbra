@@ -18,3 +18,11 @@ umbra_core = { path = "../../core" }
 [features]
 # default Tauri custom-protocol for production builds
 custom-protocol = ["tauri/custom-protocol"]
+
+# Compile ALL dependencies optimized even in dev builds, so the heavy crypto
+# (Argon2id, ML-KEM) runs at release speed under `cargo tauri dev`. Our own code
+# stays fast to compile. This alone cuts key derivation from ~10s to ~1-2s.
+[profile.dev.package."*"]
+opt-level = 3
+[profile.dev.build-override]
+opt-level = 3
