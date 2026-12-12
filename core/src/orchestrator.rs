@@ -6,8 +6,9 @@
 //! needing only the ID + holder keys + declared file type — the registry (opened
 //! with the ID) locates the carrier.
 
-use crate::carriers::{ads::AdsCarrier, append::AppendCarrier, pdf::PdfCarrier, png::PngCarrier,
-    timestamps::TimestampCarrier, unicode::UnicodeCarrier, xattrs::XattrCarrier, zip::ZipCarrier};
+use crate::carriers::{ads::AdsCarrier, append::AppendCarrier, content_scatter::ContentScatterCarrier,
+    pdf::PdfCarrier, png::PngCarrier, timestamps::TimestampCarrier, unicode::UnicodeCarrier,
+    xattrs::XattrCarrier, zip::ZipCarrier};
 use crate::id::UmbraId;
 use crate::method::{FsCarrier, StegMethod};
 use crate::pipeline::{self, HolderPublic, HolderSecret, Package, Recovered, DEFAULT_CHUNK_SIZE};
@@ -35,6 +36,8 @@ pub enum Scheme {
     Zip,
     /// NTFS alternate data stream on the folder's files (Windows only).
     Ntfs,
+    /// Append chunks into the content of appendable files across the folder.
+    ContentScatter,
 }
 
 impl Scheme {
@@ -48,6 +51,7 @@ impl Scheme {
             Scheme::Png => "png",
             Scheme::Zip => "zip",
             Scheme::Ntfs => "ntfs-ads",
+            Scheme::ContentScatter => "content-scatter",
         }
     }
     pub fn from_tag(t: &str) -> Result<Scheme> {
@@ -60,6 +64,7 @@ impl Scheme {
             "png" => Scheme::Png,
             "zip" => Scheme::Zip,
             "ntfs-ads" => Scheme::Ntfs,
+            "content-scatter" => Scheme::ContentScatter,
             other => return Err(anyhow!("unknown carrier scheme '{other}'")),
         })
     }
@@ -197,6 +202,11 @@ pub fn hide(
             let used = XattrCarrier::new().embed(&files, &pkg_bytes)?;
             used.iter().map(|p| p.to_string_lossy().into_owned()).collect()
         }
+        Scheme::ContentScatter => {
+            let files = regular_files_in(target_dir)?;
+            let used = ContentScatterCarrier::new().embed(&files, &pkg_bytes)?;
+            used.iter().map(|p| p.to_string_lossy().into_owned()).collect()
+        }
     };
 
     registry::put(
@@ -241,6 +251,7 @@ pub fn reveal(id: &UmbraId, holders: &[HolderSecret], payload_type: &str) -> Res
         Scheme::Timestamps => TimestampCarrier::new().extract(&paths)?,
         Scheme::Xattr => XattrCarrier::new().extract(&paths)?,
         Scheme::Ntfs => AdsCarrier::new().extract(&paths)?,
+        Scheme::ContentScatter => ContentScatterCarrier::new().extract(&paths)?,
     };
 
     let pkg = Package::from_bytes(&pkg_bytes)?;

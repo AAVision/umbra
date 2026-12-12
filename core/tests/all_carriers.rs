@@ -114,6 +114,15 @@ fn timestamps_works() {
 }
 
 #[test]
+fn content_scatter_works() {
+    let d = TempDir::new("cs");
+    for i in 0..6 {
+        fs::write(d.path.join(format!("img_{i}.png")), format!("PNG fake image body {i} ...............")).unwrap();
+    }
+    check(Scheme::ContentScatter, &d.path);
+}
+
+#[test]
 fn ntfs_ads_is_gated_off_non_windows() {
     if cfg!(not(windows)) {
         let d = TempDir::new("ads");

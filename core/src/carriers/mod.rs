@@ -11,6 +11,7 @@
 
 pub mod ads;
 pub mod append;
+pub mod content_scatter;
 pub mod pdf;
 pub mod png;
 pub mod timestamps;

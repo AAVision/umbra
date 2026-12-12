@@ -246,8 +246,8 @@ function Hide() {
   const destHint = destKind === "file"
     ? <>Hides inside this file (its type picks the method). <b>Deleting or re-saving it destroys the hidden data.</b></>
     : destKind === "folder"
-      ? <>Scatters encrypted chunks across the files in this folder — contents untouched. <b>Deleting, moving, or editing any file there destroys the hidden data.</b></>
-      : <>Pick a <b>file</b> to hide inside it, or a <b>folder</b> to scatter across its files. Leave empty and umbra picks a folder for you.</>;
+      ? <>Scatters encrypted chunks into the <b>images</b> (PNG/JPEG/GIF/BMP/WebP) in this folder — they still open normally and nothing else is touched. <b>Deleting, moving, or re-saving those images destroys the hidden data.</b></>
+      : <>Pick a <b>file</b> to hide inside it, or a <b>folder</b> to scatter across its images. Leave empty and umbra picks a folder for you.</>;
 
   return (
     <div className="view">

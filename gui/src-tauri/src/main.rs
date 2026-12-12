@@ -233,13 +233,12 @@ async fn vault_reveal(id: String, out: String, ftype: String, vault_path: String
     .await
 }
 
-/// The folder-scatter carrier appropriate for this OS.
+/// The folder-scatter carrier used when the user picks a folder: content-scatter
+/// appends encrypted chunks into the content of appendable files (images/PDF/ZIP),
+/// which is high-capacity and survives copying/emailing (cross-platform).
 #[tauri::command]
 fn folder_scheme() -> String {
-    match umbra_core::platform::current() {
-        umbra_core::platform::Os::Windows => "ntfs-ads".into(),
-        _ => "xattr".into(),
-    }
+    "content-scatter".into()
 }
 
 #[tauri::command]
