@@ -19,7 +19,6 @@
 pub mod applock;
 pub mod carriers;
 pub mod crypto;
-pub mod detect;
 pub mod holder;
 pub mod id;
 pub mod method;

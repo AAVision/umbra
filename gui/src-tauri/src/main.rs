@@ -136,14 +136,6 @@ async fn reveal(
     .await
 }
 
-#[tauri::command]
-async fn scan(path: String) -> Result<umbra_core::detect::Report, String> {
-    offload(move || {
-        umbra_core::detect::scan_path(std::path::Path::new(&path)).map_err(|e| e.to_string())
-    })
-    .await
-}
-
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct VaultHolderIn {
@@ -269,10 +261,39 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Magic prefix of the original (v1) history store, kept only so existing stores
+/// can be read once and transparently upgraded to the hardened v2 format.
+const HIST_MAGIC_V1: &[u8; 10] = b"UMBRAHIST1";
+
+/// Decrypt a legacy v1 store: MAGIC(10) ‖ salt(16) ‖ XChaCha20(JSON), key =
+/// Argon2id(password, salt). Used only to migrate old stores forward.
+fn history_open_v1(password: &str, blob: &[u8]) -> Result<History, String> {
+    use umbra_core::crypto;
+    let m = HIST_MAGIC_V1.len();
+    if blob.len() < m + crypto::SALT_LEN {
+        return Err("history file is not valid".into());
+    }
+    let salt = &blob[m..m + crypto::SALT_LEN];
+    let key = crypto::derive_key(password.as_bytes(), salt).map_err(|e| e.to_string())?;
+    let pt = crypto::decrypt(&key, &blob[m + crypto::SALT_LEN..])
+        .map_err(|_| "wrong password".to_string())?;
+    serde_json::from_slice(&pt).map_err(|e| format!("parse history: {e}"))
+}
+
 /// Decrypt the history with the hardened app-lock KDF (Argon2id + long SHA-256
-/// stretch), binding to the per-device keychain pepper when available.
+/// stretch), binding to the per-device keychain pepper when available. An old v1
+/// store is read once with the legacy scheme and re-sealed as v2 automatically.
 fn history_open(password: &str) -> Result<History, String> {
     let blob = std::fs::read(history_path()).map_err(|e| format!("read history: {e}"))?;
+
+    // Legacy store from an earlier build → migrate it forward.
+    if blob.len() >= HIST_MAGIC_V1.len() && &blob[..HIST_MAGIC_V1.len()] == HIST_MAGIC_V1 {
+        let h = history_open_v1(password, &blob)?;
+        // Re-seal in the hardened v2 format (best effort; ignore write errors).
+        let _ = history_save(password, &h);
+        return Ok(h);
+    }
+
     let pepper = biometric::pepper();
     let pt = umbra_core::applock::open(password, pepper.as_deref(), &blob)
         .map_err(|e| e.to_string())?;
@@ -425,7 +446,6 @@ fn main() {
             generate_holder,
             hide,
             reveal,
-            scan,
             vault_create,
             vault_save,
             vault_hide,

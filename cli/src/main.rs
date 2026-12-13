@@ -4,7 +4,6 @@
 //!   keygen   generate a holder's ML-KEM keypair (public + secret files)
 //!   embed    hide a file across a carrier, printing the Umbra ID
 //!   extract  recover a file with the Umbra ID + holder keys + declared type
-//!   scan     basic steganalysis of a file or folder
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
@@ -17,7 +16,7 @@ use umbra_core::orchestrator::{self, Scheme};
 use umbra_core::pipeline::{HolderPublic, HolderSecret};
 
 #[derive(Parser)]
-#[command(name = "umbra", version, about = "Multi-carrier steganography: encrypt, split, and scatter data across unconventional carriers — then detect it.")]
+#[command(name = "umbra", version, about = "Multi-carrier steganography: encrypt, split, and scatter data across unconventional carriers.")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -69,11 +68,6 @@ enum Commands {
         #[arg(long = "holder")]
         holders: Vec<PathBuf>,
     },
-    /// Basic steganalysis: look for signs of hidden data.
-    Scan {
-        /// File or folder to inspect.
-        path: PathBuf,
-    },
 }
 
 fn main() -> Result<()> {
@@ -83,7 +77,6 @@ fn main() -> Result<()> {
             embed(&input, &scheme, target.as_deref(), host.as_deref(), &holders, ftype.as_deref())
         }
         Commands::Extract { id, out, ftype, holders } => extract(&id, &out, &ftype, &holders),
-        Commands::Scan { path } => scan(&path),
     }
 }
 
@@ -175,7 +168,7 @@ fn embed(
     println!("   To recover you'll need: this ID + all {} holder keys/passphrases + the file type '{}'.", holders.len(), ftype);
 
     let warn = match scheme {
-        Scheme::Timestamps | Scheme::Xattr | Scheme::Ntfs => format!(
+        Scheme::Timestamps | Scheme::Xattr | Scheme::Ntfs | Scheme::ContentScatter => format!(
             "This carrier spreads data across the FILES IN {}. Deleting, moving, renaming,\n   editing, or re-saving ANY file in that folder will corrupt or DESTROY the hidden data.",
             target_dir.display()
         ),
@@ -211,27 +204,5 @@ fn extract(id: &str, out: &Path, ftype: &str, holders: &[PathBuf]) -> Result<()>
     let rec = orchestrator::reveal(&id, &holder_refs, ftype)?;
     std::fs::write(out, &rec.data).with_context(|| format!("write {}", out.display()))?;
     println!("✅ Recovered '{}' ({} bytes) -> {}", rec.name, rec.data.len(), out.display());
-    Ok(())
-}
-
-/// Steganalysis via the core detection engine.
-fn scan(path: &Path) -> Result<()> {
-    let report = umbra_core::detect::scan_path(path)
-        .with_context(|| format!("scanning {}", path.display()))?;
-    println!("Scanning: {}", report.target);
-    if report.findings.is_empty() {
-        println!("  no signs of hidden data found");
-        return Ok(());
-    }
-    // Most severe first.
-    let mut findings = report.findings.clone();
-    findings.sort_by(|a, b| b.severity.cmp(&a.severity));
-    for f in &findings {
-        let sev = format!("{:?}", f.severity).to_uppercase();
-        println!("  [{sev}] ({}) {} — {}", f.carrier, f.location, f.detail);
-    }
-    if let Some(max) = report.max_severity() {
-        println!("\n  overall: {:?}", max);
-    }
     Ok(())
 }

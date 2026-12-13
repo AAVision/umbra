@@ -2,10 +2,10 @@
 
 <img src="docs/umbra_wordmark.png" width="440" alt="umbra — hidden in the gaps" />
 
-### Hide anything in the spaces nobody inspects — then prove you can detect it.
+### Hide anything in the spaces nobody inspects.
 
-**Multi-carrier steganography & steganalysis, built in Rust.**
-Post-quantum encryption · 3-holder secret sharing · 9 carriers · an encrypted key vault · a desktop app · a detector.
+**Multi-carrier steganography, built in Rust.**
+Post-quantum encryption · 3-holder secret sharing · 9 carriers · an encrypted key vault · a desktop app.
 
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/GUI-Tauri%20v2-24C8DB?logo=tauri)](https://v2.tauri.app/)
@@ -23,8 +23,6 @@ Post-quantum encryption · 3-holder secret sharing · 9 carriers · an encrypted
 
 `umbra` hides it where no one is looking: the **nanosecond fraction of a file's timestamp**, the **invisible gap between characters in a sentence**, a **PNG chunk the renderer ignores**, the **comment field of a ZIP**, the **metadata of a file instead of its contents** — or **scattered in encrypted pieces across every image in a folder**. The file still opens. The image still renders. The archive still extracts. Nothing looks touched — because nothing *visible* was.
 
-Then, because hiding is only half the game, umbra ships the **other half**: a steganalysis engine that hunts for exactly these tricks.
-
 > ⚠️ **For research, education, and authorized testing only.** Use umbra only on files, folders, and systems you own or have explicit permission to test. Steganography can be detected, and no tool is unbreakable. See [Responsible use](#-responsible-use).
 
 ---
@@ -38,8 +36,8 @@ Then, because hiding is only half the game, umbra ships the **other half**: a st
 - **Three keyholders, one vault.** umbra generates all 3 holder keys at once and seals them in a single encrypted **`vault.umbra`** file. You only remember one master passphrase.
 - **A fourth factor.** Recovery needs the vault **plus** the 4th-factor secret (the Umbra ID). No single party, and no single secret, can recover alone.
 - **Leak-free by construction.** The ID → location registry is encrypted and opaque on disk: nothing reveals *where* anything is hidden, or even *that* anything is.
-- **Locked and logged.** The desktop app opens behind an **app password**, and keeps an **encrypted history** of your Umbra IDs (IDs + timestamps only — never keys or data).
-- **Hide and seek.** A built-in detector flags umbra's own signatures and generic anomalies (appended data, zero-width chars, entropy spikes, PNG/ZIP markers).
+- **Locked and logged.** The desktop app opens behind an **app password** or **Touch ID / Windows Hello**, and keeps an **encrypted history** of your Umbra IDs (IDs + timestamps only — never keys or data).
+- **Hardened app lock.** The lock key is Argon2id *plus* a 250,000-round stretch, bound to a per-device keychain pepper — the history is useless if copied off your machine.
 - **A real desktop app.** Rust core + Tauri v2 GUI + a scriptable CLI, all over one engine.
 
 ---
@@ -122,9 +120,6 @@ umbra embed --input secret.pdf --type pdf --scheme png --target ./album --host c
 # recover it
 umbra extract --id UMB1-XXXX-... --out recovered.pdf --type pdf \
   --holder keys/holder1.sec --holder keys/holder2.sec --holder keys/holder3.sec
-
-# hunt for hidden data
-umbra scan ./album
 ```
 
 ### Desktop app
@@ -143,7 +138,7 @@ The app opens behind a password you set on first launch, then it's three steps: 
 <td align="center" width="50%"><img src="docs/umbra_history.png" alt="umbra — ID history" /><br/><sub>Encrypted history of your Umbra IDs</sub></td>
 </tr>
 <tr>
-<td align="center" width="50%"><img src="docs/umbra_scan.png" alt="umbra — Scan view" /><br/><sub>The built-in detector</sub></td>
+<td align="center" width="50%"><img src="docs/umbra_hide.png" alt="umbra — Hide view" /><br/><sub>Hide a file, or scatter across a folder</sub></td>
 <td align="center" width="50%"><img src="docs/umbra_howto.png" alt="umbra — How to use" /><br/><sub>Guided, three-step workflow</sub></td>
 </tr>
 </table>
@@ -156,14 +151,14 @@ The app opens behind a password you set on first launch, then it's three steps: 
 umbra/
 ├── core/   # the engine (UI-agnostic)
 │   ├── crypto · sharing · holder · id       — the security stack
+│   ├── applock                              — hardened app-lock KDF (Argon2id + stretch)
 │   ├── vault                                — the sealed 3-key vault
 │   ├── pipeline                             — parallel chunking (rayon)
 │   ├── carriers/ (unicode, append, png, zip, pdf, content_scatter,
 │   │             timestamps, xattr, ads)
 │   ├── registry · orchestrator · platform   — leak-free lookup, hide/reveal, OS
-│   ├── rollback                             — verify-or-rollback safety
-│   └── detect                               — steganalysis
-├── cli/    # umbra: keygen · embed · extract · scan
+│   └── rollback                             — verify-or-rollback safety
+├── cli/    # umbra: keygen · embed · extract
 └── gui/    # Tauri v2 desktop app over the same core (lock · vault · history)
 ```
 
@@ -175,12 +170,13 @@ adding a 10th is a single file.
 
 ## 🧪 Tested
 
-`cargo test` covers the full stack: crypto round-trips, 3-holder sealing, XOR
-sharing (incl. "any 2 shares reveal nothing"), the parallel pipeline, all 9
-carriers, the encrypted registry's opacity, verify-or-rollback, the detector, and
-full hide→reveal end-to-end. The ZIP carrier is additionally validated against a
-real archive via Python's `zipfile`, and the content-scatter carrier asserts the
-original image bytes survive untouched as a prefix.
+`cargo test` covers the full stack: crypto round-trips, the hardened app-lock
+(stretch + device-pepper binding), 3-holder sealing, XOR sharing (incl. "any 2
+shares reveal nothing"), the parallel pipeline, all 9 carriers, the encrypted
+registry's opacity, verify-or-rollback, and full hide→reveal end-to-end. The ZIP
+carrier is additionally validated against a real archive via Python's `zipfile`,
+and the content-scatter carrier asserts the original image bytes survive untouched
+as a prefix.
 
 ---
 
@@ -189,19 +185,18 @@ original image bytes survive untouched as a prefix.
 - [x] Native file/folder pickers in the GUI (`tauri-plugin-dialog`)
 - [x] Encrypted key vault + app-password lock + ID history
 - [x] Content-scatter carrier (one payload across many images)
+- [x] Fingerprint / Touch ID unlock + hardened app-lock KDF
 - [ ] A git-history carrier (hide in commit timestamps)
 - [ ] One payload split across *multiple* carrier **types** at once (k-of-N fusion)
-- [ ] A detection dashboard with entropy heatmaps
 - [ ] Export/import of the registry for cross-machine recovery
 
 ---
 
 ## 🛡️ Responsible use
 
-umbra exists to **study** steganography and steganalysis. Hiding data to evade
-monitoring on systems you don't control can be illegal. Use it on your own files
-and networks, or with explicit authorization. The authors take no responsibility
-for misuse.
+umbra exists to **study** steganography. Hiding data to evade monitoring on
+systems you don't control can be illegal. Use it on your own files and networks,
+or with explicit authorization. The authors take no responsibility for misuse.
 
 ## 📄 License
 

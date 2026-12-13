@@ -5,9 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 
 /* ---------- types ---------- */
-type Finding = { location: string; carrier: string; severity: "High" | "Medium" | "Low" | "Info"; detail: string };
-type Report = { target: string; findings: Finding[] };
-type View = "howto" | "keys" | "hide" | "reveal" | "scan" | "history";
+type View = "howto" | "keys" | "hide" | "reveal" | "history";
 
 // Set once the app is unlocked; used to read/append the (encrypted) ID history.
 let appPassword = "";
@@ -65,7 +63,6 @@ export default function App() {
     { v: "keys", label: "Create keys", icon: I.key },
     { v: "hide", label: "Hide", icon: I.hide },
     { v: "reveal", label: "Reveal", icon: I.eye },
-    { v: "scan", label: "Scan", icon: I.search },
     { v: "history", label: "History", icon: I.clock },
   ];
 
@@ -87,7 +84,6 @@ export default function App() {
           {view === "keys" && <Keys />}
           {view === "hide" && <Hide />}
           {view === "reveal" && <Reveal />}
-          {view === "scan" && <Scan />}
           {view === "history" && <History />}
         </ErrorBoundary>
       </main>
@@ -479,38 +475,3 @@ function Reveal() {
   );
 }
 
-/* ---------- SCAN ---------- */
-function Scan() {
-  const [path, setPath] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [rep, setRep] = useState<Report | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  async function run() {
-    setLoading(true); setRep(null); setErr(null);
-    try { setRep(await invoke<Report>("scan", { path: path.trim() })); } catch (e) { setErr("Error: " + e); pushToast("Scan failed", "err"); }
-    finally { setLoading(false); }
-  }
-  const order: Record<string, number> = { High: 3, Medium: 2, Low: 1, Info: 0 };
-  return (
-    <div className="view">
-      <Head title="Scan" sub="Check any file or folder for signs of hidden data." />
-      <div className="card">
-        <label>File or folder</label>
-        <div className="ig">
-          <input value={path} onChange={(e) => setPath(e.target.value)} placeholder="choose a file or folder…" />
-          <button className="browse" type="button" onClick={async () => { const p = await pickPath("file"); if (p) setPath(p); }}>{I.file}File</button>
-          <button className="browse" type="button" onClick={async () => { const p = await pickPath("dir"); if (p) setPath(p); }}>{I.folder}Folder</button>
-        </div>
-        <GoBtn loading={loading} label="Scan" busy="Scanning…" onClick={run} />
-        {err && <div className="res err"><div className="msg err">{err}</div></div>}
-        {rep && <div className="res"><div className="lab">Findings</div>
-          {rep.findings.length === 0 ? <div className="empty">✓ nothing suspicious found.</div> :
-            [...rep.findings].sort((a, b) => order[b.severity] - order[a.severity]).map((f, i) => (
-              <div className="finding" key={i}><span className={"sev " + f.severity}>{f.severity.toUpperCase()}</span>
-                <div><div className="fcar">{f.carrier}</div><div className="fdet">{f.detail}</div><div className="floc">{f.location}</div></div></div>
-            ))}
-        </div>}
-      </div>
-    </div>
-  );
-}
