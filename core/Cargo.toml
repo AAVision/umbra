@@ -17,6 +17,10 @@ zeroize.workspace = true
 rayon.workspace = true
 data-encoding.workspace = true
 filetime.workspace = true
-xattr.workspace = true
 bincode.workspace = true
 crc32fast.workspace = true
+
+# Extended attributes exist only on Unix; the `xattr` crate doesn't compile on
+# Windows. The xattr carrier is cfg-gated to match (it's a no-op there).
+[target.'cfg(unix)'.dependencies]
+xattr.workspace = true

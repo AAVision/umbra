@@ -25,6 +25,38 @@ use std::path::PathBuf;
 
 const HDR: usize = 8; // index(u32) + total(u32)
 
+// Thin wrappers over the `xattr` crate so this file compiles on every platform.
+// On non-Unix targets (Windows) the crate isn't available and these are no-ops;
+// the carrier is also gated at runtime by `platform::supports_xattr()`.
+#[cfg(unix)]
+fn xa_get(p: &std::path::Path, name: &str) -> Option<Vec<u8>> {
+    xattr::get(p, name).ok().flatten()
+}
+#[cfg(unix)]
+fn xa_set(p: &std::path::Path, name: &str, value: &[u8]) -> std::io::Result<()> {
+    xattr::set(p, name, value)
+}
+#[cfg(unix)]
+fn xa_remove(p: &std::path::Path, name: &str) -> std::io::Result<()> {
+    xattr::remove(p, name)
+}
+
+#[cfg(not(unix))]
+fn xa_get(_p: &std::path::Path, _name: &str) -> Option<Vec<u8>> {
+    None
+}
+#[cfg(not(unix))]
+fn xa_set(_p: &std::path::Path, _name: &str, _value: &[u8]) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "extended attributes are not supported on this OS",
+    ))
+}
+#[cfg(not(unix))]
+fn xa_remove(_p: &std::path::Path, _name: &str) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Payload bytes stored per file (one attribute each), chosen per-OS:
 /// ext4 packs an inode's whole xattr set into one ~4 KB block, so Linux stays
 /// small; macOS/APFS allows much larger attributes, so we use a bigger chunk
@@ -94,8 +126,8 @@ impl FsCarrier for XattrCarrier {
         let restore = |originals: &[(PathBuf, Option<Vec<u8>>)]| {
             for (f, orig) in originals {
                 match orig {
-                    Some(v) => { let _ = xattr::set(f, name, v); }
-                    None => { let _ = xattr::remove(f, name); }
+                    Some(v) => { let _ = xa_set(f, name, v); }
+                    None => { let _ = xa_remove(f, name); }
                 }
             }
         };
@@ -113,8 +145,8 @@ impl FsCarrier for XattrCarrier {
             value.extend_from_slice(&(i as u32).to_be_bytes());
             value.extend_from_slice(&(total as u32).to_be_bytes());
             value.extend_from_slice(pieces[i]);
-            let orig = xattr::get(f, name).ok().flatten();
-            match xattr::set(f, name, &value) {
+            let orig = xa_get(f, name);
+            match xa_set(f, name, &value) {
                 Ok(()) => {
                     originals.push((f.clone(), orig));
                     used.push(f.clone());
@@ -148,7 +180,7 @@ impl FsCarrier for XattrCarrier {
         let mut pieces: std::collections::BTreeMap<usize, Vec<u8>> = Default::default();
 
         for f in &files {
-            let Some(value) = xattr::get(f, name).ok().flatten() else {
+            let Some(value) = xa_get(f, name) else {
                 continue;
             };
             if value.len() < HDR {
@@ -265,7 +297,7 @@ mod tests {
         let big = vec![7u8; 5000];
         assert!(carrier.embed(&files, &big).is_err());
         // no attr left behind
-        assert!(xattr::get(&files[0], attr_name()).unwrap().is_none());
+        assert!(xa_get(&files[0], attr_name()).is_none());
     }
 
     #[test]
