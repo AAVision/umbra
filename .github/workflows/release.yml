@@ -1,14 +1,16 @@
 name: release
 
-# Builds umbra for macOS (Apple Silicon + Intel), Windows, and Linux, and
+# Builds umbra for macOS (Apple Silicon + Intel), Windows, and Linux and
 # attaches the installers to a GitHub Release.
+#
+# Speed: aggressive Rust + npm caching, a fast linker (mold on Linux, lld on
+# Windows), and no CI-incremental compilation. The FIRST run is a cold build
+# (~10-20 min); every run after that reuses the cache and is a few minutes.
 #
 # How to cut a release:
 #   1. Bump the version in gui/src-tauri/tauri.conf.json (e.g. "0.1.0").
-#   2. Tag and push:   git tag v0.1.0 && git push origin v0.1.0
-#   3. This workflow runs on every tag starting with "v" and publishes the
-#      release with all platform installers. (You can also run it by hand from
-#      the Actions tab via "Run workflow".)
+#   2. git tag v0.1.0 && git push origin v0.1.0
+#   3. This runs on every tag starting with "v" (or by hand from the Actions tab).
 
 on:
   push:
@@ -16,9 +18,19 @@ on:
       - "v*"
   workflow_dispatch: {}
 
-# tauri-action needs write access to create the release and upload assets.
 permissions:
   contents: write
+
+# A newer tag/run cancels an older in-flight one, so you never wait behind a stale build.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"          # incremental hurts cache hit-rate on CI
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: "3"
+  RUST_BACKTRACE: short
 
 jobs:
   build:
@@ -26,49 +38,63 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest      # Apple Silicon (.dmg / .app)
+          - platform: macos-latest        # Apple Silicon (.dmg / .app)
             target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin"
-          - platform: macos-latest      # Intel Macs (cross-compiled on the ARM runner)
+            rustflags: ""
+          - platform: macos-latest        # Intel Macs (cross-compiled on the ARM runner)
             target: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin"
-          - platform: ubuntu-22.04      # Linux (.AppImage / .deb)
+            rustflags: ""
+          - platform: ubuntu-24.04         # Linux (.AppImage / .deb) — mold linker
             target: ""
             args: ""
-          - platform: windows-latest    # Windows (.exe / .msi)
+            rustflags: "-C link-arg=-fuse-ld=mold"
+          - platform: windows-latest       # Windows (.exe / .msi) — lld linker
             target: ""
             args: ""
+            rustflags: "-C link-arg=-fuse-ld=lld"
 
     runs-on: ${{ matrix.platform }}
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
       - name: Install Linux build dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
-            build-essential \
-            curl wget file \
             libxdo-dev \
             libssl-dev \
-            libgtk-3-dev
+            file
+
+      - name: Set up mold (fast linker, Linux)
+        if: matrix.platform == 'ubuntu-24.04'
+        uses: rui314/setup-mold@v1
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          # lld ships with the Rust toolchain component on Windows
+          components: ${{ matrix.platform == 'windows-latest' && 'llvm-tools' || '' }}
 
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./gui/src-tauri -> target"
+          cache-on-failure: true
+          cache-all-crates: true
+          key: ${{ matrix.target }}
 
       - name: Install Node
         uses: actions/setup-node@v4
@@ -79,7 +105,7 @@ jobs:
 
       - name: Install frontend dependencies
         working-directory: gui
-        run: npm ci
+        run: npm ci --prefer-offline --no-audit --fund=false
 
       - name: Build the app and publish to the release
         uses: tauri-apps/tauri-action@v0
