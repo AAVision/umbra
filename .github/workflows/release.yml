@@ -1,0 +1,95 @@
+name: release
+
+# Builds umbra for macOS (Apple Silicon + Intel), Windows, and Linux, and
+# attaches the installers to a GitHub Release.
+#
+# How to cut a release:
+#   1. Bump the version in gui/src-tauri/tauri.conf.json (e.g. "0.1.0").
+#   2. Tag and push:   git tag v0.1.0 && git push origin v0.1.0
+#   3. This workflow runs on every tag starting with "v" and publishes the
+#      release with all platform installers. (You can also run it by hand from
+#      the Actions tab via "Run workflow".)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch: {}
+
+# tauri-action needs write access to create the release and upload assets.
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest      # Apple Silicon (.dmg / .app)
+            target: aarch64-apple-darwin
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-latest      # Intel Macs (cross-compiled on the ARM runner)
+            target: x86_64-apple-darwin
+            args: "--target x86_64-apple-darwin"
+          - platform: ubuntu-22.04      # Linux (.AppImage / .deb)
+            target: ""
+            args: ""
+          - platform: windows-latest    # Windows (.exe / .msi)
+            target: ""
+            args: ""
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            build-essential \
+            curl wget file \
+            libxdo-dev \
+            libssl-dev \
+            libgtk-3-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./gui/src-tauri -> target"
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: gui/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: gui
+        run: npm ci
+
+      - name: Build the app and publish to the release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: gui
+          tagName: ${{ github.ref_name }}
+          releaseName: "umbra ${{ github.ref_name }}"
+          releaseBody: "Download the installer for your platform from the assets below. For research, education, and authorized testing only."
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
