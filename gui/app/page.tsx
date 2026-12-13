@@ -98,19 +98,58 @@ export default function App() {
 }
 
 /* ---------- lock screen ---------- */
+const fpIcon = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+    <path d="M12 11c0 4-1 6-1.5 7.5" /><path d="M8.5 10a3.5 3.5 0 0 1 7 0c0 3.5 0 5-1 7.5" />
+    <path d="M5.5 11a6.5 6.5 0 0 1 13 0c0 2-.2 3.5-.6 5" /><path d="M12 11v2c0 2.5-.5 4.5-1 6" />
+    <path d="M3.8 8.2a9 9 0 0 1 16.4 0" />
+  </svg>
+);
+
 function Lock({ onUnlock }: { onUnlock: (pw: string) => void }) {
   const [pw, setPw] = useState("");
   const [exists, setExists] = useState<boolean | null>(null);
+  const [bio, setBio] = useState<{ available: boolean; enrolled: boolean }>({ available: false, enrolled: false });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  React.useEffect(() => { invoke<boolean>("history_exists").then(setExists).catch(() => setExists(false)); }, []);
+  const [fails, setFails] = useState(0);
+  const [cooldown, setCooldown] = useState(0);
+
+  React.useEffect(() => {
+    invoke<boolean>("history_exists").then(setExists).catch(() => setExists(false));
+    invoke<{ available: boolean; enrolled: boolean }>("biometric_status").then(setBio).catch(() => {});
+  }, []);
+  React.useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setInterval(() => setCooldown((c) => (c <= 1 ? 0 : c - 1)), 1000);
+    return () => clearInterval(t);
+  }, [cooldown]);
+
+  const firstRun = exists === false;
+
   async function go() {
-    if (busy) return;
+    if (busy || cooldown > 0) return;
     setBusy(true); setErr("");
     try { await invoke("history_unlock", { password: pw }); onUnlock(pw); }
-    catch (e) { setErr(String(e)); setBusy(false); }
+    catch (e) {
+      const n = fails + 1; setFails(n);
+      if (!firstRun && n >= 3) {
+        const cd = Math.min(60, 2 ** (n - 2));   // 2s, 4s, 8s … capped at 60s
+        setCooldown(cd); setErr(`${String(e)} — too many attempts, wait ${cd}s`);
+      } else setErr(String(e));
+      setBusy(false);
+    }
   }
-  const firstRun = exists === false;
+  async function touchId() {
+    if (busy) return;
+    setBusy(true); setErr("");
+    try {
+      const p = await invoke<string>("biometric_unlock");
+      await invoke("history_unlock", { password: p });
+      onUnlock(p);
+    } catch (e) { setErr(String(e)); setBusy(false); }
+  }
+
   return (
     <div className="lock">
       <div className="box">
@@ -118,12 +157,44 @@ function Lock({ onUnlock }: { onUnlock: (pw: string) => void }) {
         <h2>umbra</h2>
         <p>{exists === null ? "…" : firstRun ? "Set an app password. You'll enter it each time to unlock umbra and your ID history." : "Enter your app password to unlock."}</p>
         <input type="password" autoFocus value={pw} placeholder={firstRun ? "create a password (min 6 chars)" : "password"}
-          onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") go(); }} />
-        <button className="btn" style={{ width: "100%", justifyContent: "center" }} disabled={busy || !pw} onClick={go} type="button">
-          {busy ? <><span className="spin" />Unlocking…</> : firstRun ? "Set password & enter" : "Unlock"}
+          onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") go(); }} disabled={cooldown > 0} />
+        <button className="btn" style={{ width: "100%", justifyContent: "center" }} disabled={busy || !pw || cooldown > 0} onClick={go} type="button">
+          {busy ? <><span className="spin" />Unlocking…</> : cooldown > 0 ? `locked ${cooldown}s` : firstRun ? "Set password & enter" : "Unlock"}
         </button>
+        {!firstRun && bio.enrolled && (
+          <button className="fpbtn" type="button" disabled={busy} onClick={touchId}>
+            {fpIcon}<span>Unlock with fingerprint</span>
+          </button>
+        )}
         {err && <div className="err">{err}</div>}
       </div>
+    </div>
+  );
+}
+
+/* ---------- fingerprint setting (shown in History) ---------- */
+function FingerprintSetting() {
+  const [bio, setBio] = useState<{ available: boolean; enrolled: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  React.useEffect(() => { invoke<{ available: boolean; enrolled: boolean }>("biometric_status").then(setBio).catch(() => setBio({ available: false, enrolled: false })); }, []);
+  if (!bio || !bio.available) return null;
+  async function enable() {
+    setBusy(true);
+    try { await invoke("biometric_enable", { password: appPassword }); setBio({ available: true, enrolled: true }); pushToast("Fingerprint unlock on", "ok"); }
+    catch (e) { pushToast(String(e), "err"); }
+    finally { setBusy(false); }
+  }
+  async function disable() {
+    setBusy(true);
+    try { await invoke("biometric_disable"); setBio({ available: true, enrolled: false }); pushToast("Fingerprint unlock off", "ok"); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="fprow">
+      <div>{fpIcon}<b>Fingerprint unlock</b><div className="sub">{bio.enrolled ? "On — unlock with Touch ID instead of typing your password." : "Unlock with Touch ID / Windows Hello instead of typing your password."}</div></div>
+      {bio.enrolled
+        ? <button className="cp" type="button" disabled={busy} onClick={disable}>Turn off</button>
+        : <button className="fpbtn sm" type="button" disabled={busy} onClick={enable}>{busy ? "…" : "Enable"}</button>}
     </div>
   );
 }
@@ -158,6 +229,7 @@ function History() {
           </table>
         )}
         <div className="hint">This list holds only the IDs and when they were made — not your keys or data. Anyone with it still needs your vault + master passphrase to recover anything.</div>
+        <FingerprintSetting />
       </div>
     </div>
   );

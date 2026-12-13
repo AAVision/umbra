@@ -16,6 +16,7 @@
 //! - [`holder`]   — ML-KEM-1024 (Kyber) per-holder sealing (post-quantum).
 //! - [`rollback`] — the verify-or-rollback "don't break anything" core.
 
+pub mod applock;
 pub mod carriers;
 pub mod crypto;
 pub mod detect;

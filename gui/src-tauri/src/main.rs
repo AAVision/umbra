@@ -9,6 +9,8 @@
 
 use std::path::PathBuf;
 
+mod biometric;
+
 use umbra_core::holder::generate_keypair;
 use umbra_core::id::UmbraId;
 use umbra_core::orchestrator::{self, Scheme};
@@ -247,8 +249,6 @@ fn folder_scheme() -> String {
 // history of Umbra IDs is kept in its own small store, ENCRYPTED under the app
 // password the user enters on open. It holds only the ID token + creation time.
 
-const HIST_MAGIC: &[u8; 10] = b"UMBRAHIST1";
-
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
 struct History {
     entries: Vec<HistEntry>,
@@ -268,34 +268,26 @@ fn now_secs() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
-fn history_decrypt(password: &str) -> Result<History, String> {
-    use umbra_core::crypto;
-    let bytes = std::fs::read(history_path()).map_err(|e| format!("read history: {e}"))?;
-    let m = HIST_MAGIC.len();
-    if bytes.len() < m + crypto::SALT_LEN || &bytes[..m] != HIST_MAGIC {
-        return Err("history file is not valid".into());
-    }
-    let salt = &bytes[m..m + crypto::SALT_LEN];
-    let key = crypto::derive_key(password.as_bytes(), salt).map_err(|e| e.to_string())?;
-    let pt = crypto::decrypt(&key, &bytes[m + crypto::SALT_LEN..])
-        .map_err(|_| "wrong password".to_string())?;
+
+/// Decrypt the history with the hardened app-lock KDF (Argon2id + long SHA-256
+/// stretch), binding to the per-device keychain pepper when available.
+fn history_open(password: &str) -> Result<History, String> {
+    let blob = std::fs::read(history_path()).map_err(|e| format!("read history: {e}"))?;
+    let pepper = biometric::pepper();
+    let pt = umbra_core::applock::open(password, pepper.as_deref(), &blob)
+        .map_err(|e| e.to_string())?;
     serde_json::from_slice(&pt).map_err(|e| format!("parse history: {e}"))
 }
-fn history_encrypt(password: &str, h: &History) -> Result<(), String> {
-    use umbra_core::crypto;
+fn history_save(password: &str, h: &History) -> Result<(), String> {
     let dir = umbra_core::platform::vault_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let salt = crypto::random_salt();
-    let key = crypto::derive_key(password.as_bytes(), &salt).map_err(|e| e.to_string())?;
-    let ct = crypto::encrypt(&key, &serde_json::to_vec(h).map_err(|e| e.to_string())?)
+    let pepper = biometric::pepper();
+    let json = serde_json::to_vec(h).map_err(|e| e.to_string())?;
+    let blob = umbra_core::applock::seal(password, pepper.as_deref(), &json)
         .map_err(|e| e.to_string())?;
-    let mut out = Vec::with_capacity(HIST_MAGIC.len() + crypto::SALT_LEN + ct.len());
-    out.extend_from_slice(HIST_MAGIC);
-    out.extend_from_slice(&salt);
-    out.extend_from_slice(&ct);
     let p = history_path();
     let tmp = p.with_extension("tmp");
-    std::fs::write(&tmp, &out).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, &blob).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -312,12 +304,12 @@ fn history_exists() -> bool {
 async fn history_unlock(password: String) -> Result<bool, String> {
     offload(move || {
         if history_path().exists() {
-            history_decrypt(&password).map(|_| false)
+            history_open(&password).map(|_| false)
         } else {
             if password.len() < 6 {
                 return Err("Choose an app password of at least 6 characters.".into());
             }
-            history_encrypt(&password, &History::default())?;
+            history_save(&password, &History::default())?;
             Ok(true)
         }
     })
@@ -331,7 +323,7 @@ async fn history_list(password: String) -> Result<Vec<HistEntry>, String> {
         if !history_path().exists() {
             return Ok(vec![]);
         }
-        let mut h = history_decrypt(&password)?;
+        let mut h = history_open(&password)?;
         h.entries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         Ok(h.entries)
     })
@@ -343,14 +335,79 @@ async fn history_list(password: String) -> Result<Vec<HistEntry>, String> {
 async fn history_add(password: String, id: String) -> Result<(), String> {
     offload(move || {
         let mut h = if history_path().exists() {
-            history_decrypt(&password)?
+            history_open(&password)?
         } else {
             History::default()
         };
         h.entries.push(HistEntry { id, created_at: now_secs() });
-        history_encrypt(&password, &h)
+        history_save(&password, &h)
     })
     .await
+}
+
+// ---------- fingerprint / Touch ID unlock ----------
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BioStatus {
+    available: bool,
+    enrolled: bool,
+}
+
+/// Whether a biometric sensor is usable here, and whether the user has already
+/// enabled fingerprint unlock on this device.
+#[tauri::command]
+fn biometric_status() -> BioStatus {
+    BioStatus {
+        available: biometric::available(),
+        enrolled: biometric::has_password(),
+    }
+}
+
+/// Turn on fingerprint unlock: verify the password, run one biometric check, then
+/// store the password in the OS keychain (Touch ID / Windows Hello).
+#[tauri::command]
+async fn biometric_enable(password: String) -> Result<bool, String> {
+    offload(move || {
+        if !history_path().exists() {
+            return Err("Set an app password first.".into());
+        }
+        history_open(&password)?; // fails if the password is wrong
+        if !biometric::available() {
+            return Err("No fingerprint / Touch ID sensor is available on this device.".into());
+        }
+        if !biometric::authenticate("Enable fingerprint unlock for umbra") {
+            return Err("Fingerprint check was cancelled.".into());
+        }
+        if !biometric::store_password(&password) {
+            return Err("Couldn't access this device's secure keychain.".into());
+        }
+        Ok(true)
+    })
+    .await
+}
+
+/// Prompt for fingerprint; on success, return the stored app password so the UI
+/// can unlock exactly as a typed password would.
+#[tauri::command]
+async fn biometric_unlock() -> Result<String, String> {
+    offload(move || {
+        if !biometric::has_password() {
+            return Err("Fingerprint unlock isn't set up on this device.".into());
+        }
+        if !biometric::authenticate("Unlock umbra") {
+            return Err("Fingerprint not recognized.".into());
+        }
+        biometric::fetch_password()
+            .ok_or_else(|| "Couldn't read the saved password from the keychain.".to_string())
+    })
+    .await
+}
+
+/// Forget the fingerprint-stored password.
+#[tauri::command]
+fn biometric_disable() -> bool {
+    biometric::clear_password()
 }
 
 #[tauri::command]
@@ -378,7 +435,11 @@ fn main() {
             history_exists,
             history_unlock,
             history_list,
-            history_add
+            history_add,
+            biometric_status,
+            biometric_enable,
+            biometric_unlock,
+            biometric_disable
         ])
         .run(tauri::generate_context!())
         .expect("error while running umbra GUI");
