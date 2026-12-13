@@ -1,11 +1,11 @@
 <div align="center">
 
-# 🌑 umbra
+<img src="docs/umbra_wordmark.png" width="440" alt="umbra — hidden in the gaps" />
 
 ### Hide anything in the spaces nobody inspects — then prove you can detect it.
 
 **Multi-carrier steganography & steganalysis, built in Rust.**
-Post-quantum encryption · 3-holder secret sharing · 8 carriers · a desktop app · a detector.
+Post-quantum encryption · 3-holder secret sharing · 9 carriers · an encrypted key vault · a desktop app · a detector.
 
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/GUI-Tauri%20v2-24C8DB?logo=tauri)](https://v2.tauri.app/)
@@ -13,7 +13,7 @@ Post-quantum encryption · 3-holder secret sharing · 8 carriers · a desktop ap
 [![License: MIT](https://img.shields.io/badge/license-MIT-43c478)](LICENSE)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-7aa2ff)]()
 
-<img src="docs/umbra_hide.png" width="820" alt="umbra desktop app — Hide view" />
+<img src="docs/umbra_hide.png" width="860" alt="umbra desktop app — Hide view" />
 
 </div>
 
@@ -21,7 +21,7 @@ Post-quantum encryption · 3-holder secret sharing · 8 carriers · a desktop ap
 
 ## Everyone hides data in image pixels. That's the first place anyone looks.
 
-`umbra` hides it where no one is looking: the **nanosecond fraction of a file's timestamp**, the **invisible gap between characters in a sentence**, a **PNG chunk the renderer ignores**, the **comment field of a ZIP**, the **metadata of a file instead of its contents**. The file still opens. The image still renders. The archive still extracts. Nothing looks touched — because nothing *visible* was.
+`umbra` hides it where no one is looking: the **nanosecond fraction of a file's timestamp**, the **invisible gap between characters in a sentence**, a **PNG chunk the renderer ignores**, the **comment field of a ZIP**, the **metadata of a file instead of its contents** — or **scattered in encrypted pieces across every image in a folder**. The file still opens. The image still renders. The archive still extracts. Nothing looks touched — because nothing *visible* was.
 
 Then, because hiding is only half the game, umbra ships the **other half**: a steganalysis engine that hunts for exactly these tricks.
 
@@ -31,11 +31,14 @@ Then, because hiding is only half the game, umbra ships the **other half**: a st
 
 ## ✨ Why umbra is different
 
-- **8 carriers, not 1.** Text, file-tail, PNG, ZIP, PDF, extended attributes, timestamps, and NTFS streams — each with different stealth/durability trade-offs.
-- **It never corrupts the host.** Every write is **verify-or-rollback**: a file is only changed if the hidden data round-trips *and* the carrier stays valid. Proven: a tampered ZIP still passes `zipfile.testzip()`.
+- **9 carriers, not 1.** Text, file-tail, PNG, ZIP, PDF, extended attributes, timestamps, NTFS streams, and a **content-scatter** carrier that spreads one payload across many images — each with different stealth/durability trade-offs.
+- **Pick a file or a folder.** Hide *inside* one file, or **scatter encrypted chunks across the images in a whole folder**. Pick nothing and umbra chooses a safe folder and asks first.
+- **It never corrupts the host.** Every write is **verify-or-rollback**: a file is only changed if the hidden data round-trips *and* the carrier stays valid. The content-scatter carrier only ever *appends* to front-anchored image formats (PNG/JPEG/GIF/BMP/WebP), so the original bytes remain an untouched prefix and the image still decodes.
 - **Post-quantum by design.** XChaCha20-Poly1305 + Argon2id, keys split with **information-theoretic** XOR secret sharing, and sealed to each holder with **ML-KEM-1024 (Kyber)**.
-- **Three keyholders.** Recovery needs **all 3** holder keys — *plus* a 4th-factor secret (the Umbra ID). No single party, and no single secret, can recover alone.
+- **Three keyholders, one vault.** umbra generates all 3 holder keys at once and seals them in a single encrypted **`vault.umbra`** file. You only remember one master passphrase.
+- **A fourth factor.** Recovery needs the vault **plus** the 4th-factor secret (the Umbra ID). No single party, and no single secret, can recover alone.
 - **Leak-free by construction.** The ID → location registry is encrypted and opaque on disk: nothing reveals *where* anything is hidden, or even *that* anything is.
+- **Locked and logged.** The desktop app opens behind an **app password**, and keeps an **encrypted history** of your Umbra IDs (IDs + timestamps only — never keys or data).
 - **Hide and seek.** A built-in detector flags umbra's own signatures and generic anomalies (appended data, zero-width chars, entropy spikes, PNG/ZIP markers).
 - **A real desktop app.** Rust core + Tauri v2 GUI + a scriptable CLI, all over one engine.
 
@@ -48,15 +51,15 @@ flowchart LR
     A[Your file] --> B[Encrypt<br/>XChaCha20-Poly1305]
     B --> C[Chunk + encrypt<br/>in parallel]
     B --> D[Split master key<br/>XOR 3-of-3]
-    D --> E[Seal each share<br/>Kyber + passphrase]
-    C --> F[Scatter into a carrier]
+    D --> E[Seal all shares<br/>in vault.umbra<br/>Kyber + passphrase]
+    C --> F[Scatter into a carrier<br/>one file · or a folder of images]
     E --> F
     F --> G[Encrypted registry<br/>ID → location]
     G --> H((Umbra ID<br/>UMB1-...))
 ```
 
-**To hide:** pick a file → pick a carrier → get an `UMB1-…` ID.
-**To recover:** the ID + all 3 holder keys + the declared file type. Lose any one → it's gone. That's the point.
+**To hide:** pick a file *or* a folder → umbra encrypts, splits, scatters → get an `UMB1-…` ID.
+**To recover:** the ID + your vault + master passphrase + the declared file type. Lose any one → it's gone. That's the point.
 
 ---
 
@@ -69,11 +72,12 @@ flowchart LR
 | `png` | a private PNG ancillary chunk | 🟢🟢 | **robust** (image stays valid) | all |
 | `zip` | the ZIP archive comment field | 🟢🟢 | **robust** (archive extracts) | all |
 | `pdf` | a PDF incremental-update object | 🟢🟢 | robust (lost on re-save) | all |
+| `content-scatter` | chunks appended across a folder's **images** | 🟢🟢🟢 | robust (lost if images re-saved) | all |
 | `xattr` | extended file attributes | 🟢🟢🟢 | stripped by email/zip | mac/linux |
 | `timestamps` | nanosecond fraction of mtimes | 🟢🟢🟢🟢 | fragile (local only) | all |
 | `ntfs-ads` | NTFS alternate data streams | 🟢🟢🟢 | stripped off-NTFS | windows |
 
-umbra detects your OS and recommends the right set automatically.
+umbra detects your OS and recommends the right set automatically. For a folder, it defaults to **content-scatter** so a large payload spreads safely across many images.
 
 ---
 
@@ -85,15 +89,17 @@ your file
        key = SHA-256( holder_master  ‖  Umbra-ID secret )
                         │                   │
                         │                   └─ 4th factor: a random 256-bit token
-                        │                      (even all 3 holders can't decrypt without it)
+                        │                      (even the full vault can't decrypt without it)
                         └─ XOR 3-of-3 split ── information-theoretic; any 2 shares reveal NOTHING
-                             └─ each share sealed per holder:
+                             └─ all shares sealed in vault.umbra, per holder:
                                   ML-KEM-1024 (Kyber, post-quantum) + Argon2id passphrase
 ```
 
 - **Argon2id** hardened to 256 MiB × 4 passes — brute force stays infeasible even with a quantum square-root speedup.
+- **One vault, one passphrase.** The three holder keys live sealed inside `vault.umbra`; opening it needs only your master passphrase, and every chunk is encrypted under the vault **and** the Umbra ID.
 - **No "roll-your-own" crypto.** Standard, audited primitives only. (And, by request, **no Shamir** — umbra uses XOR additive sharing instead.)
 - **Verify-or-rollback** guards every carrier write, so a failed embed never leaves a corrupted file.
+- **App password + encrypted history.** The GUI locks on open; the history of Umbra IDs is stored encrypted (Argon2id + XChaCha20-Poly1305) under that password and holds IDs and timestamps only.
 
 ---
 
@@ -129,9 +135,18 @@ cargo install tauri-cli --version "^2"   # if you don't have it
 cargo tauri dev
 ```
 
-<div align="center">
-<img src="docs/umbra_scan.png" width="820" alt="umbra desktop app — Scan view" />
-</div>
+The app opens behind a password you set on first launch, then it's three steps: **Create keys** (one click → `vault.umbra`), **Hide** (a file or a folder), **Reveal**.
+
+<table>
+<tr>
+<td align="center" width="50%"><img src="docs/umbra_lock.png" alt="umbra — app password lock" /><br/><sub>App password on open</sub></td>
+<td align="center" width="50%"><img src="docs/umbra_history.png" alt="umbra — ID history" /><br/><sub>Encrypted history of your Umbra IDs</sub></td>
+</tr>
+<tr>
+<td align="center" width="50%"><img src="docs/umbra_scan.png" alt="umbra — Scan view" /><br/><sub>The built-in detector</sub></td>
+<td align="center" width="50%"><img src="docs/umbra_howto.png" alt="umbra — How to use" /><br/><sub>Guided, three-step workflow</sub></td>
+</tr>
+</table>
 
 ---
 
@@ -141,35 +156,41 @@ cargo tauri dev
 umbra/
 ├── core/   # the engine (UI-agnostic)
 │   ├── crypto · sharing · holder · id       — the security stack
-│   ├── pipeline                              — parallel chunking (rayon)
-│   ├── carriers/ (unicode, append, png, zip, pdf, timestamps, xattr, ads)
-│   ├── registry · orchestrator · platform    — leak-free lookup, hide/reveal, OS
-│   ├── rollback                              — verify-or-rollback safety
-│   └── detect                                — steganalysis
+│   ├── vault                                — the sealed 3-key vault
+│   ├── pipeline                             — parallel chunking (rayon)
+│   ├── carriers/ (unicode, append, png, zip, pdf, content_scatter,
+│   │             timestamps, xattr, ads)
+│   ├── registry · orchestrator · platform   — leak-free lookup, hide/reveal, OS
+│   ├── rollback                             — verify-or-rollback safety
+│   └── detect                               — steganalysis
 ├── cli/    # umbra: keygen · embed · extract · scan
-└── gui/    # Tauri v2 desktop app over the same core
+└── gui/    # Tauri v2 desktop app over the same core (lock · vault · history)
 ```
 
 Every carrier implements one of two traits (`StegMethod` for byte-transforms,
-`FsCarrier` for filesystem-metadata), so adding a 9th is a single file.
+`FsCarrier` for path-based carriers that report exactly which files they used), so
+adding a 10th is a single file.
 
 ---
 
 ## 🧪 Tested
 
 `cargo test` covers the full stack: crypto round-trips, 3-holder sealing, XOR
-sharing (incl. "any 2 shares reveal nothing"), the parallel pipeline, all 8
+sharing (incl. "any 2 shares reveal nothing"), the parallel pipeline, all 9
 carriers, the encrypted registry's opacity, verify-or-rollback, the detector, and
 full hide→reveal end-to-end. The ZIP carrier is additionally validated against a
-real archive via Python's `zipfile`.
+real archive via Python's `zipfile`, and the content-scatter carrier asserts the
+original image bytes survive untouched as a prefix.
 
 ---
 
 ## 🗺️ Roadmap
 
-- [ ] Native file/folder pickers in the GUI (`tauri-plugin-dialog`)
+- [x] Native file/folder pickers in the GUI (`tauri-plugin-dialog`)
+- [x] Encrypted key vault + app-password lock + ID history
+- [x] Content-scatter carrier (one payload across many images)
 - [ ] A git-history carrier (hide in commit timestamps)
-- [ ] One payload split across *multiple* carriers at once (k-of-N fusion)
+- [ ] One payload split across *multiple* carrier **types** at once (k-of-N fusion)
 - [ ] A detection dashboard with entropy heatmaps
 - [ ] Export/import of the registry for cross-machine recovery
 
@@ -187,5 +208,7 @@ for misuse.
 [MIT](LICENSE).
 
 <div align="center">
+<img src="docs/umbra_logo.png" width="90" alt="umbra" />
+<br/>
 <sub>Built with Rust 🦀 and a healthy distrust of obvious hiding places.</sub>
 </div>

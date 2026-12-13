@@ -241,6 +241,118 @@ fn folder_scheme() -> String {
     "content-scatter".into()
 }
 
+// ---------- app lock + Umbra-ID history ----------
+//
+// The registry can't be listed (each entry is keyed by a hash of its ID), so the
+// history of Umbra IDs is kept in its own small store, ENCRYPTED under the app
+// password the user enters on open. It holds only the ID token + creation time.
+
+const HIST_MAGIC: &[u8; 10] = b"UMBRAHIST1";
+
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
+struct History {
+    entries: Vec<HistEntry>,
+}
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct HistEntry {
+    id: String,
+    created_at: u64,
+}
+
+fn history_path() -> PathBuf {
+    umbra_core::platform::vault_dir().join("history.umbra")
+}
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+fn history_decrypt(password: &str) -> Result<History, String> {
+    use umbra_core::crypto;
+    let bytes = std::fs::read(history_path()).map_err(|e| format!("read history: {e}"))?;
+    let m = HIST_MAGIC.len();
+    if bytes.len() < m + crypto::SALT_LEN || &bytes[..m] != HIST_MAGIC {
+        return Err("history file is not valid".into());
+    }
+    let salt = &bytes[m..m + crypto::SALT_LEN];
+    let key = crypto::derive_key(password.as_bytes(), salt).map_err(|e| e.to_string())?;
+    let pt = crypto::decrypt(&key, &bytes[m + crypto::SALT_LEN..])
+        .map_err(|_| "wrong password".to_string())?;
+    serde_json::from_slice(&pt).map_err(|e| format!("parse history: {e}"))
+}
+fn history_encrypt(password: &str, h: &History) -> Result<(), String> {
+    use umbra_core::crypto;
+    let dir = umbra_core::platform::vault_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let salt = crypto::random_salt();
+    let key = crypto::derive_key(password.as_bytes(), &salt).map_err(|e| e.to_string())?;
+    let ct = crypto::encrypt(&key, &serde_json::to_vec(h).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(HIST_MAGIC.len() + crypto::SALT_LEN + ct.len());
+    out.extend_from_slice(HIST_MAGIC);
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&ct);
+    let p = history_path();
+    let tmp = p.with_extension("tmp");
+    std::fs::write(&tmp, &out).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// True if an app password has already been set (a history store exists).
+#[tauri::command]
+fn history_exists() -> bool {
+    history_path().exists()
+}
+
+/// Unlock (or, on first run, set) the app password. Returns true if it just
+/// created the store (first run).
+#[tauri::command]
+async fn history_unlock(password: String) -> Result<bool, String> {
+    offload(move || {
+        if history_path().exists() {
+            history_decrypt(&password).map(|_| false)
+        } else {
+            if password.len() < 6 {
+                return Err("Choose an app password of at least 6 characters.".into());
+            }
+            history_encrypt(&password, &History::default())?;
+            Ok(true)
+        }
+    })
+    .await
+}
+
+/// List stored Umbra IDs (newest first).
+#[tauri::command]
+async fn history_list(password: String) -> Result<Vec<HistEntry>, String> {
+    offload(move || {
+        if !history_path().exists() {
+            return Ok(vec![]);
+        }
+        let mut h = history_decrypt(&password)?;
+        h.entries.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        Ok(h.entries)
+    })
+    .await
+}
+
+/// Append a newly created Umbra ID to the history.
+#[tauri::command]
+async fn history_add(password: String, id: String) -> Result<(), String> {
+    offload(move || {
+        let mut h = if history_path().exists() {
+            history_decrypt(&password)?
+        } else {
+            History::default()
+        };
+        h.entries.push(HistEntry { id, created_at: now_secs() });
+        history_encrypt(&password, &h)
+    })
+    .await
+}
+
 #[tauri::command]
 fn suggested_folder() -> Option<String> {
     umbra_core::platform::suggested_target_dirs()
@@ -262,7 +374,11 @@ fn main() {
             vault_hide,
             vault_reveal,
             folder_scheme,
-            suggested_folder
+            suggested_folder,
+            history_exists,
+            history_unlock,
+            history_list,
+            history_add
         ])
         .run(tauri::generate_context!())
         .expect("error while running umbra GUI");

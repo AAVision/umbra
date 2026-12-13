@@ -7,7 +7,10 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 /* ---------- types ---------- */
 type Finding = { location: string; carrier: string; severity: "High" | "Medium" | "Low" | "Info"; detail: string };
 type Report = { target: string; findings: Finding[] };
-type View = "howto" | "keys" | "hide" | "reveal" | "scan";
+type View = "howto" | "keys" | "hide" | "reveal" | "scan" | "history";
+
+// Set once the app is unlocked; used to read/append the (encrypted) ID history.
+let appPassword = "";
 
 /* ---------- icons ---------- */
 const I = {
@@ -18,6 +21,8 @@ const I = {
   book: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z" /></svg>,
   file: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M13 2v7h7" /></svg>,
   folder: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>,
+  clock: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>,
+  lock: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>,
 };
 
 /* ---------- toast ---------- */
@@ -36,6 +41,7 @@ class ErrorBoundary extends React.Component<{ children: ReactNode }, { err: stri
 
 export default function App() {
   const [view, setView] = useState<View>("howto");
+  const [unlocked, setUnlocked] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; m: string; k: string }[]>([]);
   React.useEffect(() => {
     pushToast = (m, k = "ok") => {
@@ -45,19 +51,29 @@ export default function App() {
     };
   }, []);
 
+  if (!unlocked) {
+    return (
+      <>
+        <Lock onUnlock={(pw) => { appPassword = pw; setUnlocked(true); }} />
+        <div className="toasts">{toasts.map((t) => <div key={t.id} className={"toast " + t.k}>{t.m}</div>)}</div>
+      </>
+    );
+  }
+
   const nav: { v: View; label: string; icon: ReactNode }[] = [
     { v: "howto", label: "How to use", icon: I.book },
     { v: "keys", label: "Create keys", icon: I.key },
     { v: "hide", label: "Hide", icon: I.hide },
     { v: "reveal", label: "Reveal", icon: I.eye },
     { v: "scan", label: "Scan", icon: I.search },
+    { v: "history", label: "History", icon: I.clock },
   ];
 
   return (
     <div className="app">
       <aside className="side">
         <div className="brand">
-          <div className="mark"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3C7 3 3 7 3 12h3a6 6 0 0 1 12 0h3c0-5-4-9-9-9Z" fill="#04120a" /><circle cx="12" cy="13" r="3.2" fill="#04120a" /></svg></div>
+          <div className="mark"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9.3" fill="none" stroke="#2bff88" strokeWidth="2.1" /><circle cx="12" cy="12" r="7.7" fill="#041009" /><circle cx="18.4" cy="5.8" r="1.7" fill="#eafff4" /></svg></div>
           <div><h1>umbra</h1><div className="sub">hidden in the gaps</div></div>
         </div>
         {nav.map((n) => <div key={n.v} className={"nav" + (view === n.v ? " on" : "")} onClick={() => setView(n.v)}>{n.icon}{n.label}</div>)}
@@ -72,10 +88,77 @@ export default function App() {
           {view === "hide" && <Hide />}
           {view === "reveal" && <Reveal />}
           {view === "scan" && <Scan />}
+          {view === "history" && <History />}
         </ErrorBoundary>
       </main>
 
       <div className="toasts">{toasts.map((t) => <div key={t.id} className={"toast " + t.k}>{t.m}</div>)}</div>
+    </div>
+  );
+}
+
+/* ---------- lock screen ---------- */
+function Lock({ onUnlock }: { onUnlock: (pw: string) => void }) {
+  const [pw, setPw] = useState("");
+  const [exists, setExists] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  React.useEffect(() => { invoke<boolean>("history_exists").then(setExists).catch(() => setExists(false)); }, []);
+  async function go() {
+    if (busy) return;
+    setBusy(true); setErr("");
+    try { await invoke("history_unlock", { password: pw }); onUnlock(pw); }
+    catch (e) { setErr(String(e)); setBusy(false); }
+  }
+  const firstRun = exists === false;
+  return (
+    <div className="lock">
+      <div className="box">
+        <div className="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#04120a" strokeWidth="2.2"><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg></div>
+        <h2>umbra</h2>
+        <p>{exists === null ? "…" : firstRun ? "Set an app password. You'll enter it each time to unlock umbra and your ID history." : "Enter your app password to unlock."}</p>
+        <input type="password" autoFocus value={pw} placeholder={firstRun ? "create a password (min 6 chars)" : "password"}
+          onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") go(); }} />
+        <button className="btn" style={{ width: "100%", justifyContent: "center" }} disabled={busy || !pw} onClick={go} type="button">
+          {busy ? <><span className="spin" />Unlocking…</> : firstRun ? "Set password & enter" : "Unlock"}
+        </button>
+        {err && <div className="err">{err}</div>}
+      </div>
+    </div>
+  );
+}
+
+/* ---------- history ---------- */
+function History() {
+  const [rows, setRows] = useState<{ id: string; created_at: number }[] | null>(null);
+  const [err, setErr] = useState("");
+  React.useEffect(() => {
+    invoke<{ id: string; created_at: number }[]>("history_list", { password: appPassword })
+      .then(setRows).catch((e) => setErr(String(e)));
+  }, []);
+  return (
+    <div className="view">
+      <Head title="History" sub="The Umbra IDs you've created (stored encrypted under your app password)." />
+      <div className="card">
+        {err && <div className="msg err">{err}</div>}
+        {rows === null && !err && <div className="empty">loading…</div>}
+        {rows && rows.length === 0 && <div className="empty">No hidden files yet. Your Umbra IDs will appear here after you hide something.</div>}
+        {rows && rows.length > 0 && (
+          <table className="hist">
+            <thead><tr><th>Umbra ID</th><th>Created</th><th></th></tr></thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={i}>
+                  <td><code>{r.id}</code></td>
+                  <td className="when">{new Date(r.created_at * 1000).toLocaleString()}</td>
+                  <td><button className="cp" type="button" onClick={async () => { if (await copyText(r.id)) pushToast("Copied", "ok"); }}>Copy</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <div className="hint">This list holds only the IDs and when they were made — not your keys or data. Anyone with it still needs your vault + master passphrase to recover anything.</div>
+      </div>
     </div>
   );
 }
@@ -239,6 +322,7 @@ function Hide() {
         scheme, target, host, vaultPath: vaultPath.trim(), master,
       });
       setOut({ id, secs: ((performance.now() - t0) / 1000).toFixed(1), how }); pushToast("Hidden", "ok");
+      invoke("history_add", { password: appPassword, id }).catch(() => {}); // record in history (best effort)
     } catch (e) { setErr("Error: " + e); pushToast("Hide failed", "err"); }
     finally { setLoading(false); }
   }
