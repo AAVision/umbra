@@ -1,0 +1,44 @@
+name: security
+
+# Supply-chain + test gate. Runs on every push/PR and weekly, so a newly
+# disclosed vulnerability in a dependency is caught even without a code change.
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  schedule:
+    - cron: "0 7 * * 1"   # Mondays, 07:00 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      # RustSec advisory scan (fails on a known vulnerability).
+      - name: cargo audit
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      # Bans, duplicate versions, and source allow-listing (see deny.toml).
+      - name: cargo deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories bans sources
+
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      # The core crate (crypto, carriers, pipeline) is UI-agnostic and needs no
+      # system libraries — run its full test suite on every change.
+      - name: cargo test (core + cli)
+        run: cargo test -p umbra_core -p umbra --all-features

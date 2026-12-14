@@ -16,9 +16,28 @@
 
 use crate::method::FsCarrier;
 use anyhow::{anyhow, Result};
-use filetime::{set_file_mtime, FileTime};
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, FileTimes};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Whole seconds + nanosecond fraction of a file's modification time.
+fn mtime_parts(meta: &fs::Metadata) -> (u64, u32) {
+    match meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()) {
+        Some(d) => (d.as_secs(), d.subsec_nanos()),
+        None => (0, 0),
+    }
+}
+
+/// Set a file's mtime to `secs` whole seconds + `nanos` nanoseconds (atime left
+/// untouched). Uses std's `File::set_times` (the modern replacement for
+/// `filetime::set_file_mtime`); nanos must be < 1e9, which this carrier guarantees.
+fn set_mtime(path: &Path, secs: u64, nanos: u32) -> std::io::Result<()> {
+    set_mtime_to(path, UNIX_EPOCH + Duration::new(secs, nanos))
+}
+fn set_mtime_to(path: &Path, t: SystemTime) -> std::io::Result<()> {
+    let f = fs::OpenOptions::new().write(true).open(path)?;
+    f.set_times(FileTimes::new().set_modified(t))
+}
 
 /// Bits encoded per file. 20 bits => nanos < 1_048_576 (~1 ms): safely below any
 /// human-visible granularity, within nanosecond-capable filesystems (APFS, ext4,
@@ -84,15 +103,15 @@ impl FsCarrier for TimestampCarrier {
         let bpf = self.bits_per_file as usize;
         let need_files = bits.len().div_ceil(bpf);
 
-        let restore = |originals: &[(PathBuf, FileTime)]| {
-            for (f, ft) in originals {
-                let _ = set_file_mtime(f, *ft);
+        let restore = |originals: &[(PathBuf, SystemTime)]| {
+            for (f, t) in originals {
+                let _ = set_mtime_to(f, *t);
             }
         };
 
         // Walk files in order; write into the nanosecond field, preserving whole
         // seconds. Skip any file we can't read/write (permission, protected, ...).
-        let mut originals: Vec<(PathBuf, FileTime)> = Vec::new();
+        let mut originals: Vec<(PathBuf, SystemTime)> = Vec::new();
         let mut used: Vec<PathBuf> = Vec::new();
         for f in &files {
             if used.len() >= need_files {
@@ -102,15 +121,19 @@ impl FsCarrier for TimestampCarrier {
                 Ok(m) => m,
                 Err(_) => continue,
             };
-            let orig = FileTime::from_last_modification_time(&meta);
+            let orig_mtime = match meta.modified() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let (secs, _) = mtime_parts(&meta);
             let start = used.len() * bpf;
             let mut value: u32 = 0;
             for j in 0..bpf {
                 value = (value << 1) | bits.get(start + j).copied().unwrap_or(false) as u32;
             }
-            match set_file_mtime(f, FileTime::from_unix_time(orig.unix_seconds(), value)) {
+            match set_mtime(f, secs, value) {
                 Ok(()) => {
-                    originals.push((f.clone(), orig));
+                    originals.push((f.clone(), orig_mtime));
                     used.push(f.clone());
                 }
                 Err(_) => continue, // unwritable file — skip it
@@ -148,7 +171,7 @@ impl FsCarrier for TimestampCarrier {
 
         for f in &files {
             let meta = fs::metadata(f).map_err(|e| anyhow!("stat {}: {e}", f.display()))?;
-            let nanos = FileTime::from_last_modification_time(&meta).nanoseconds() & mask;
+            let nanos = mtime_parts(&meta).1 & mask;
             for j in (0..self.bits_per_file).rev() {
                 bits.push((nanos >> j) & 1 == 1);
             }
@@ -203,12 +226,10 @@ mod tests {
     fn contents(files: &[PathBuf]) -> Vec<Vec<u8>> {
         files.iter().map(|f| fs::read(f).unwrap()).collect()
     }
-    fn seconds(files: &[PathBuf]) -> Vec<i64> {
+    fn seconds(files: &[PathBuf]) -> Vec<u64> {
         files
             .iter()
-            .map(|f| {
-                FileTime::from_last_modification_time(&fs::metadata(f).unwrap()).unix_seconds()
-            })
+            .map(|f| mtime_parts(&fs::metadata(f).unwrap()).0)
             .collect()
     }
 

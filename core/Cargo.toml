@@ -16,9 +16,10 @@ sha2.workspace = true
 zeroize.workspace = true
 rayon.workspace = true
 data-encoding.workspace = true
-filetime.workspace = true
 bincode.workspace = true
 crc32fast.workspace = true
+# Reed-Solomon erasure coding: lets scattered payloads survive deleted/edited files.
+reed-solomon-erasure = "6"
 
 # Extended attributes exist only on Unix; the `xattr` crate doesn't compile on
 # Windows. The xattr carrier is cfg-gated to match (it's a no-op there).

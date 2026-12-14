@@ -45,7 +45,7 @@ export default function App() {
     pushToast = (m, k = "ok") => {
       const id = Date.now() + Math.random();
       setToasts((t) => [...t, { id, m, k }]);
-      setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3400);
+      setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 7000);
     };
   }, []);
 
@@ -188,11 +188,42 @@ function FingerprintSetting() {
   return (
     <div className="fprow">
       <div>{fpIcon}<b>Fingerprint unlock</b><div className="sub">{bio.enrolled ? "On — unlock with Touch ID instead of typing your password." : "Unlock with Touch ID / Windows Hello instead of typing your password."}</div></div>
-      {bio.enrolled
-        ? <button className="cp" type="button" disabled={busy} onClick={disable}>Turn off</button>
-        : <button className="fpbtn sm" type="button" disabled={busy} onClick={enable}>{busy ? "…" : "Enable"}</button>}
+      <button
+        type="button"
+        className={"toggle" + (bio.enrolled ? " on" : "") + (busy ? " busy" : "")}
+        role="switch"
+        aria-checked={bio.enrolled}
+        aria-label="Fingerprint unlock"
+        title={bio.enrolled ? "Turn off fingerprint unlock" : "Turn on fingerprint unlock"}
+        disabled={busy}
+        onClick={bio.enrolled ? disable : enable}
+      >
+        <span className="knob">{busy ? <span className="spin" /> : null}</span>
+      </button>
     </div>
   );
+}
+
+type HealthOut = {
+  scheme: string; filesPresent: number; filesTotal: number; recoverable: boolean; redundant: boolean;
+  shardsPresent: number | null; shardsNeeded: number | null; shardsTotal: number | null; canLose: number | null;
+};
+/** Elapsed milliseconds since `t0`, formatted like "842 ms" / "1,842 ms". */
+function since(t0: number): string {
+  return Math.round(performance.now() - t0).toLocaleString() + " ms";
+}
+
+async function checkHealth(id: string) {
+  try {
+    const h = await invoke<HealthOut>("health", { id });
+    if (h.redundant) {
+      if (h.recoverable) pushToast(`✓ Safe — ${h.shardsPresent}/${h.shardsTotal} shards present, can lose ${h.canLose} more file(s)`, "ok");
+      else pushToast(`✗ At risk — only ${h.shardsPresent} of ${h.shardsNeeded} needed shards survive`, "err");
+    } else {
+      if (h.recoverable) pushToast(`✓ All ${h.filesTotal} carrier file(s) present`, "ok");
+      else pushToast(`✗ ${h.filesPresent}/${h.filesTotal} carrier files present — may be unrecoverable`, "err");
+    }
+  } catch (e) { pushToast(String(e), "err"); }
 }
 
 /* ---------- history ---------- */
@@ -218,7 +249,10 @@ function History() {
                 <tr key={i}>
                   <td><code>{r.id}</code></td>
                   <td className="when">{new Date(r.created_at * 1000).toLocaleString()}</td>
-                  <td><button className="cp" type="button" onClick={async () => { if (await copyText(r.id)) pushToast("Copied", "ok"); }}>Copy</button></td>
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    <button className="cp" type="button" onClick={async () => { if (await copyText(r.id)) pushToast("Copied", "ok"); }}>Copy</button>
+                    <button className="cp" type="button" style={{ marginLeft: 6 }} onClick={() => checkHealth(r.id)}>Check</button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -324,8 +358,9 @@ function Keys() {
     const t0 = performance.now();
     try {
       const msg = await invoke<string>("vault_create", { path: path.trim(), master });
-      setRes({ ok: true, msg: msg + `\n\n✓ in ${((performance.now() - t0) / 1000).toFixed(1)}s` });
-      pushToast("Vault created", "ok");
+      const t = since(t0);
+      setRes({ ok: true, msg: msg + `\n\n✓ in ${t}` });
+      pushToast(`Vault created in ${t}`, "ok");
     } catch (e) { setRes({ ok: false, msg: "Error: " + e }); pushToast("Failed to create vault", "err"); }
     finally { setLoading(false); }
   }
@@ -359,7 +394,7 @@ function Hide() {
   const [vaultPath, setVaultPath] = useState("");
   const [master, setMaster] = useState("");
   const [loading, setLoading] = useState(false);
-  const [out, setOut] = useState<{ id: string; secs: string; how: string } | null>(null);
+  const [out, setOut] = useState<{ id: string; took: string; how: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   async function onFile(v: string) {
@@ -389,7 +424,8 @@ function Hide() {
         input: input.trim(), name: name.trim() || "payload", ftype: ftype.trim() || "bin",
         scheme, target, host, vaultPath: vaultPath.trim(), master,
       });
-      setOut({ id, secs: ((performance.now() - t0) / 1000).toFixed(1), how }); pushToast("Hidden", "ok");
+      const t = since(t0);
+      setOut({ id, took: t, how }); pushToast(`Hidden in ${t}`, "ok");
       invoke("history_add", { password: appPassword, id }).catch(() => {}); // record in history (best effort)
     } catch (e) { setErr("Error: " + e); pushToast("Hide failed", "err"); }
     finally { setLoading(false); }
@@ -430,7 +466,7 @@ function Hide() {
         {out && <div className="res ok">
           <div className="lab">Umbra ID — <b>save this</b> (needed to recover · unrecoverable if lost)</div>
           <div className="idbox"><code>{out.id}</code><button className="copy" type="button" onClick={async () => { if (await copyText(out.id)) pushToast("Copied", "ok"); }}>Copy</button></div>
-          <div className="elapsed">✓ hidden {out.how} in {out.secs}s</div>
+          <div className="elapsed">✓ hidden {out.how} in {out.took}</div>
         </div>}
         {err && <div className="res err"><div className="lab">Result</div><div className="msg err">{err}</div></div>}
       </div>
@@ -452,7 +488,8 @@ function Reveal() {
     const t0 = performance.now();
     try {
       const msg = await invoke<string>("vault_reveal", { id: id.trim(), out: out.trim(), ftype: ftype.trim(), vaultPath: vaultPath.trim(), master });
-      setRes({ ok: true, msg: msg + `\n\n✓ recovered in ${((performance.now() - t0) / 1000).toFixed(1)}s` }); pushToast("Recovered", "ok");
+      const t = since(t0);
+      setRes({ ok: true, msg: msg + `\n\n✓ recovered in ${t}` }); pushToast(`Recovered in ${t}`, "ok");
     } catch (e) { setRes({ ok: false, msg: "Error: " + e }); pushToast("Reveal failed", "err"); }
     finally { setLoading(false); }
   }

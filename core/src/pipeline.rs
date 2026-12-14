@@ -30,6 +30,7 @@ use anyhow::{anyhow, Result};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 pub const DEFAULT_CHUNK_SIZE: usize = 4096;
 
@@ -70,7 +71,19 @@ impl Package {
         bincode::serialize(self).map_err(|e| anyhow!("serialize package: {e}"))
     }
     pub fn from_bytes(b: &[u8]) -> Result<Self> {
-        bincode::deserialize(b).map_err(|e| anyhow!("deserialize package: {e}"))
+        use bincode::Options;
+        // A package recovered from a carrier is UNAUTHENTICATED until its chunks
+        // decrypt, so a corrupt/hostile blob could carry a bogus length prefix and
+        // make bincode pre-allocate enormous buffers (OOM/DoS). Cap how many bytes
+        // deserialization may consume. This matches the wire format of
+        // `bincode::serialize` (fixint, little-endian, reject-trailing), so every
+        // existing package still decodes byte-for-byte.
+        const MAX_PACKAGE_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB ceiling
+        bincode::options()
+            .with_fixint_encoding()
+            .with_limit(MAX_PACKAGE_BYTES)
+            .deserialize(b)
+            .map_err(|e| anyhow!("deserialize package: {e}"))
     }
     /// Placement seed, recovered using the ID + holders (needed to locate chunks).
     pub fn placement_seed(&self, holders: &[HolderSecret], id: &UmbraId) -> Result<u64> {
@@ -154,12 +167,14 @@ pub fn pack(
     };
     let manifest_blob = crypto::encrypt(&enc, &serde_json::to_vec(&manifest)?)?;
 
-    let shares = sharing::split(&holder_master.0, holders.len())?;
+    let mut shares = sharing::split(&holder_master.0, holders.len())?;
     let sealed: Vec<SealedBundle> = holders
         .iter()
         .zip(shares.iter())
         .map(|(h, share)| holder::seal(h.public_key, h.passphrase, share))
         .collect::<Result<Vec<_>>>()?;
+    // Wipe the raw key shares from memory now that they're sealed.
+    shares.iter_mut().for_each(|s| s.zeroize());
 
     Ok((
         Package {
@@ -179,17 +194,20 @@ fn recover_master(pkg: &Package, holders: &[HolderSecret]) -> Result<Key> {
             holders.len()
         ));
     }
-    let shares: Vec<Vec<u8>> = holders
+    let mut shares: Vec<Vec<u8>> = holders
         .iter()
         .zip(pkg.header.holders.iter())
         .map(|(h, sealed)| holder::open(h.secret_key, h.passphrase, sealed))
         .collect::<Result<Vec<_>>>()?;
-    let key_bytes = sharing::combine(&shares)?;
+    let mut key_bytes = sharing::combine(&shares)?;
+    shares.iter_mut().for_each(|s| s.zeroize());
     if key_bytes.len() != KEY_LEN {
+        key_bytes.zeroize();
         return Err(anyhow!("recovered key wrong length"));
     }
     let mut k = [0u8; KEY_LEN];
     k.copy_from_slice(&key_bytes);
+    key_bytes.zeroize();
     Ok(Key(k))
 }
 
@@ -289,6 +307,25 @@ mod tests {
         assert!(!err.to_string().contains("pdf"));
         // correct type works
         assert!(unpack(&pkg, &secs(&kps, &ps), &id, "pdf").is_ok());
+    }
+
+    #[test]
+    fn package_bytes_roundtrip_is_wire_compatible() {
+        let (kps, ps) = holders();
+        let (pkg, id) = pack(b"wire test", "f", "bin", &pubs(&kps, &ps), DEFAULT_CHUNK_SIZE).unwrap();
+        let bytes = pkg.to_bytes().unwrap();
+        let back = Package::from_bytes(&bytes).unwrap(); // size-limited deserialize decodes our own output
+        let rec = unpack(&back, &secs(&kps, &ps), &id, "bin").unwrap();
+        assert_eq!(rec.data, b"wire test");
+    }
+
+    #[test]
+    fn hostile_bytes_are_rejected_not_ooming() {
+        // Garbage / bogus length prefixes must error cleanly, never panic or
+        // attempt a giant allocation.
+        assert!(Package::from_bytes(&[0xffu8; 64]).is_err());
+        assert!(Package::from_bytes(&[]).is_err());
+        assert!(Package::from_bytes(b"not a package").is_err());
     }
 
     #[test]

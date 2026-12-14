@@ -115,7 +115,38 @@ jobs:
           projectPath: gui
           tagName: ${{ github.ref_name }}
           releaseName: "umbra ${{ github.ref_name }}"
-          releaseBody: "Download the installer for your platform from the assets below. For research, education, and authorized testing only."
+          releaseBody: |
+            Download the installer for your platform from the assets below.
+            Verify your download against `SHA256SUMS` (see below).
+
+            **macOS:** the app is ad-hoc signed, not notarized, so on first launch
+            right-click umbra → **Open** (or run `xattr -dr com.apple.quarantine /Applications/umbra.app`).
+            **Windows:** click **More info → Run anyway** past SmartScreen.
+
+            For research, education, and authorized testing only.
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+  # After all platform builds have uploaded their installers, publish a
+  # SHA256SUMS file so downloads can be verified.
+  checksums:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Generate and upload SHA256SUMS
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir dl && cd dl
+          # Pull every asset already attached to this release by the build jobs.
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
+          # Checksum everything except any previous SHA256SUMS.
+          rm -f SHA256SUMS
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "$TAG" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"

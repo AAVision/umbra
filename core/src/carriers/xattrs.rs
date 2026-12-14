@@ -18,12 +18,17 @@
 //! writes, verifies the round-trip, and on any failure restores every file's
 //! original attribute (or removes one it added) — never a partial write.
 
-use crate::method::FsCarrier;
+use crate::fec;
+use crate::method::{FsCarrier, ShardHealth};
 use crate::platform::{self, Os};
 use anyhow::{anyhow, Result};
 use std::path::PathBuf;
 
-const HDR: usize = 8; // index(u32) + total(u32)
+const HDR: usize = 8; // v1: index(u32) + total(u32)
+const MAGIC_V2: &[u8; 4] = b"URS2"; // v2: Reed-Solomon shard
+const V2_HDR: usize = 4 + 2 + 2 + 2 + 8; // magic + k + m + idx + total_len
+/// Target parity: survive losing ~30% of the scattered files.
+const PARITY_RATIO: f64 = 0.30;
 
 // Thin wrappers over the `xattr` crate so this file compiles on every platform.
 // On non-Unix targets (Windows) the crate isn't available and these are no-ops;
@@ -104,7 +109,9 @@ impl FsCarrier for XattrCarrier {
     }
 
     fn capacity(&self, files: &[PathBuf]) -> usize {
-        files.len() * chunk_size()
+        // Reserve ~PARITY_RATIO of the files for parity shards.
+        let data_files = (files.len() as f64 / (1.0 + PARITY_RATIO)).floor() as usize;
+        data_files * chunk_size()
     }
 
     fn embed(&self, files: &[PathBuf], data: &[u8]) -> Result<Vec<PathBuf>> {
@@ -114,14 +121,10 @@ impl FsCarrier for XattrCarrier {
         let files = Self::sorted(files);
         let name = attr_name();
 
-        // Split into chunks; empty payload still produces one (empty) chunk so
-        // extraction can distinguish "length 0" from "nothing hidden".
-        let pieces: Vec<&[u8]> = if data.is_empty() {
-            vec![&data[0..0]]
-        } else {
-            data.chunks(chunk_size()).collect()
-        };
-        let total = pieces.len();
+        // Reed-Solomon shards, one per file: any k of the k+m files reconstruct.
+        let (k, m) = fec::params(data.len(), chunk_size(), files.len(), PARITY_RATIO)?;
+        let shards = fec::encode(data, k, m)?;
+        let n = shards.len(); // k + m
 
         let restore = |originals: &[(PathBuf, Option<Vec<u8>>)]| {
             for (f, orig) in originals {
@@ -132,19 +135,23 @@ impl FsCarrier for XattrCarrier {
             }
         };
 
-        // Walk files in order, writing one chunk each; skip any file we can't
+        // Walk files in order, writing one shard each; skip any file we can't
         // write an attribute to (permission denied, protected, read-only, ...).
         let mut originals: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
         let mut used: Vec<PathBuf> = Vec::new();
         for f in &files {
-            if used.len() >= total {
+            let idx = used.len();
+            if idx >= n {
                 break;
             }
-            let i = used.len();
-            let mut value = Vec::with_capacity(HDR + pieces[i].len());
-            value.extend_from_slice(&(i as u32).to_be_bytes());
-            value.extend_from_slice(&(total as u32).to_be_bytes());
-            value.extend_from_slice(pieces[i]);
+            // v2 attribute value: MAGIC | k(2) | m(2) | idx(2) | total_len(8) | shard
+            let mut value = Vec::with_capacity(V2_HDR + shards[idx].len());
+            value.extend_from_slice(MAGIC_V2);
+            value.extend_from_slice(&(k as u16).to_be_bytes());
+            value.extend_from_slice(&(m as u16).to_be_bytes());
+            value.extend_from_slice(&(idx as u16).to_be_bytes());
+            value.extend_from_slice(&(data.len() as u64).to_be_bytes());
+            value.extend_from_slice(&shards[idx]);
             let orig = xa_get(f, name);
             match xa_set(f, name, &value) {
                 Ok(()) => {
@@ -155,11 +162,11 @@ impl FsCarrier for XattrCarrier {
             }
         }
 
-        if used.len() < total {
+        if used.len() < n {
             restore(&originals);
             return Err(anyhow!(
-                "not enough writable files in the folder: hiding {} bytes needs {} files, but only {} accept data (others are read-only or protected). Pick a folder with more files, or use the File option to hide inside one PDF/PNG/ZIP.",
-                data.len(), total, used.len()
+                "not enough writable files in the folder: hiding {} bytes with ~{:.0}% redundancy needs {} files, but only {} accept data (others are read-only or protected). Pick a folder with more files, or use the File option to hide inside one PDF/PNG/ZIP.",
+                data.len(), PARITY_RATIO * 100.0, n, used.len()
             ));
         }
 
@@ -176,15 +183,81 @@ impl FsCarrier for XattrCarrier {
         let files = Self::sorted(files);
         let name = attr_name();
 
-        let mut total: Option<usize> = None;
-        let mut pieces: std::collections::BTreeMap<usize, Vec<u8>> = Default::default();
+        let mut k = 0usize;
+        let mut m = 0usize;
+        let mut total_len = 0usize;
+        let mut shards: std::collections::BTreeMap<usize, Vec<u8>> = Default::default();
+        let mut saw_v2 = false;
 
         for f in &files {
             let Some(value) = xa_get(f, name) else {
-                continue;
+                continue; // deleted / stripped attribute — exactly what FEC covers
             };
+            if value.len() >= V2_HDR && &value[..4] == MAGIC_V2 {
+                let kk = u16::from_be_bytes([value[4], value[5]]) as usize;
+                let mm = u16::from_be_bytes([value[6], value[7]]) as usize;
+                let idx = u16::from_be_bytes([value[8], value[9]]) as usize;
+                let tl = u64::from_be_bytes(value[10..18].try_into().unwrap()) as usize;
+                if kk == 0 || mm == 0 || idx >= kk + mm {
+                    continue;
+                }
+                saw_v2 = true;
+                k = kk;
+                m = mm;
+                total_len = tl;
+                shards.entry(idx).or_insert_with(|| value[V2_HDR..].to_vec());
+            }
+        }
+
+        if saw_v2 {
+            let mut present: Vec<Option<Vec<u8>>> = vec![None; k + m];
+            for (idx, s) in shards {
+                if idx < present.len() {
+                    present[idx] = Some(s);
+                }
+            }
+            return fec::decode(present, k, m, total_len);
+        }
+
+        self.extract_v1(&files, name)
+    }
+
+    fn shard_health(&self, files: &[PathBuf]) -> Option<ShardHealth> {
+        let name = attr_name();
+        let mut k = 0usize;
+        let mut m = 0usize;
+        let mut present = 0usize;
+        for f in Self::sorted(files) {
+            let Some(value) = xa_get(&f, name) else { continue };
+            if value.len() >= V2_HDR && &value[..4] == MAGIC_V2 {
+                let kk = u16::from_be_bytes([value[4], value[5]]) as usize;
+                let mm = u16::from_be_bytes([value[6], value[7]]) as usize;
+                let idx = u16::from_be_bytes([value[8], value[9]]) as usize;
+                if kk == 0 || mm == 0 || idx >= kk + mm {
+                    continue;
+                }
+                k = kk;
+                m = mm;
+                present += 1;
+            }
+        }
+        if k == 0 {
+            return None;
+        }
+        Some(ShardHealth { present, needed: k, total: k + m })
+    }
+}
+
+impl XattrCarrier {
+    /// Legacy reader: v1 stored `index(4) + total(4) + piece` and required all.
+    fn extract_v1(&self, files: &[PathBuf], name: &str) -> Result<Vec<u8>> {
+        let mut total: Option<usize> = None;
+        let mut pieces: std::collections::BTreeMap<usize, Vec<u8>> = Default::default();
+
+        for f in files {
+            let Some(value) = xa_get(f, name) else { continue };
             if value.len() < HDR {
-                return Err(anyhow!("corrupt umbra xattr on {}", f.display()));
+                continue;
             }
             let index = u32::from_be_bytes([value[0], value[1], value[2], value[3]]) as usize;
             let tot = u32::from_be_bytes([value[4], value[5], value[6], value[7]]) as usize;
@@ -197,18 +270,11 @@ impl FsCarrier for XattrCarrier {
 
         let total = total.ok_or_else(|| anyhow!("no umbra xattr found on these files"))?;
         if pieces.len() != total {
-            return Err(anyhow!(
-                "incomplete payload: found {} of {} chunks",
-                pieces.len(),
-                total
-            ));
+            return Err(anyhow!("incomplete payload: found {} of {} chunks", pieces.len(), total));
         }
         let mut out = Vec::new();
         for i in 0..total {
-            let piece = pieces
-                .get(&i)
-                .ok_or_else(|| anyhow!("missing chunk {i}"))?;
-            out.extend_from_slice(piece);
+            out.extend_from_slice(pieces.get(&i).ok_or_else(|| anyhow!("missing chunk {i}"))?);
         }
         Ok(out)
     }
@@ -279,11 +345,28 @@ mod tests {
             return;
         }
         let dir = TempDir::new();
-        let files = make_files(&dir, 6);
+        let files = make_files(&dir, 12); // enough for data + parity shards
         let carrier = XattrCarrier::new();
-        let secret: Vec<u8> = (0..10_000).map(|i| (i % 251) as u8).collect(); // > CHUNK => many files
+        let secret: Vec<u8> = (0..10_000).map(|i| (i % 251) as u8).collect();
         carrier.embed(&files, &secret).unwrap();
         assert_eq!(carrier.extract(&files).unwrap(), secret);
+    }
+
+    #[test]
+    fn recovers_after_a_file_is_deleted() {
+        if !platform::supports_xattr() {
+            return;
+        }
+        let dir = TempDir::new();
+        let files = make_files(&dir, 12);
+        let carrier = XattrCarrier::new();
+        let secret: Vec<u8> = (0..9_000).map(|i| (i % 251) as u8).collect();
+        let used = carrier.embed(&files, &secret).unwrap();
+        assert!(used.len() >= 2);
+        // Delete one scattered file — FEC should still reconstruct from survivors.
+        std::fs::remove_file(&used[0]).unwrap();
+        let survivors: Vec<PathBuf> = used.iter().skip(1).cloned().collect();
+        assert_eq!(carrier.extract(&survivors).unwrap(), secret);
     }
 
     #[test]

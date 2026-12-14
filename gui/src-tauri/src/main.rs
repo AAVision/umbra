@@ -431,6 +431,55 @@ fn biometric_disable() -> bool {
     biometric::clear_password()
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HealthOut {
+    scheme: String,
+    files_present: usize,
+    files_total: usize,
+    recoverable: bool,
+    redundant: bool,
+    shards_present: Option<usize>,
+    shards_needed: Option<usize>,
+    shards_total: Option<usize>,
+    can_lose: Option<usize>,
+}
+
+/// Report how survivable a hidden payload is (uses only the Umbra ID).
+#[tauri::command]
+async fn health(id: String) -> Result<HealthOut, String> {
+    offload(move || {
+        let uid = umbra_core::id::UmbraId::parse(id.trim()).map_err(|e| e.to_string())?;
+        let h = umbra_core::orchestrator::health(&uid).map_err(|e| e.to_string())?;
+        let out = match h.shards {
+            Some(s) => HealthOut {
+                scheme: h.scheme,
+                files_present: h.files_present,
+                files_total: h.files_total,
+                recoverable: s.recoverable(),
+                redundant: true,
+                shards_present: Some(s.present),
+                shards_needed: Some(s.needed),
+                shards_total: Some(s.total),
+                can_lose: Some(s.margin()),
+            },
+            None => HealthOut {
+                scheme: h.scheme,
+                files_present: h.files_present,
+                files_total: h.files_total,
+                recoverable: h.files_present == h.files_total && h.files_total > 0,
+                redundant: false,
+                shards_present: None,
+                shards_needed: None,
+                shards_total: None,
+                can_lose: None,
+            },
+        };
+        Ok(out)
+    })
+    .await
+}
+
 #[tauri::command]
 fn suggested_folder() -> Option<String> {
     umbra_core::platform::suggested_target_dirs()
@@ -459,7 +508,8 @@ fn main() {
             biometric_status,
             biometric_enable,
             biometric_unlock,
-            biometric_disable
+            biometric_disable,
+            health
         ])
         .run(tauri::generate_context!())
         .expect("error while running umbra GUI");

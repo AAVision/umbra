@@ -220,6 +220,41 @@ pub fn hide(
     Ok(id)
 }
 
+/// Redundancy health of a hidden payload (for erasure-coded scatter carriers).
+#[derive(Debug, Clone)]
+pub struct Health {
+    pub scheme: String,
+    /// Carrier files still present on disk, of those originally used.
+    pub files_present: usize,
+    pub files_total: usize,
+    /// Shard-level redundancy (only for erasure-coded carriers).
+    pub shards: Option<crate::method::ShardHealth>,
+}
+
+/// Inspect a hidden payload's survivability using only the Umbra ID — reports how
+/// many carrier files remain and, for redundant carriers, how many more can be
+/// lost before recovery becomes impossible. Reads no secrets beyond the ID.
+pub fn health(id: &UmbraId) -> Result<Health> {
+    let entry = registry::get(id)?
+        .ok_or_else(|| anyhow!("no hidden payload found for this Umbra ID on this machine"))?;
+    let scheme = Scheme::from_tag(&entry.scheme)?;
+    let paths: Vec<PathBuf> = entry.files.iter().map(PathBuf::from).collect();
+    let files_present = paths.iter().filter(|p| p.exists()).count();
+
+    let shards = match scheme {
+        Scheme::ContentScatter => ContentScatterCarrier::new().shard_health(&paths),
+        Scheme::Xattr => XattrCarrier::new().shard_health(&paths),
+        _ => None,
+    };
+
+    Ok(Health {
+        scheme: entry.scheme,
+        files_present,
+        files_total: paths.len(),
+        shards,
+    })
+}
+
 /// Reveal the payload for `id` using `holders` + the declared `payload_type`.
 pub fn reveal(id: &UmbraId, holders: &[HolderSecret], payload_type: &str) -> Result<Recovered> {
     let entry = registry::get(id)?

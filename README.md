@@ -10,7 +10,7 @@ Post-quantum encryption · 3-holder secret sharing · 9 carriers · an encrypted
 [![Rust](https://img.shields.io/badge/built%20with-Rust-orange?logo=rust)](https://www.rust-lang.org/)
 [![Tauri](https://img.shields.io/badge/GUI-Tauri%20v2-24C8DB?logo=tauri)](https://v2.tauri.app/)
 [![Post-Quantum](https://img.shields.io/badge/crypto-post--quantum-9a7bff)]()
-[![License: MIT](https://img.shields.io/badge/license-MIT-43c478)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-43c478)](LICENSE)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-7aa2ff)]()
 
 <img src="docs/umbra_hide.png" width="860" alt="umbra desktop app — Hide view" />
@@ -32,6 +32,7 @@ Post-quantum encryption · 3-holder secret sharing · 9 carriers · an encrypted
 - **9 carriers, not 1.** Text, file-tail, PNG, ZIP, PDF, extended attributes, timestamps, NTFS streams, and a **content-scatter** carrier that spreads one payload across many images — each with different stealth/durability trade-offs.
 - **Pick a file or a folder.** Hide *inside* one file, or **scatter encrypted chunks across the images in a whole folder**. Pick nothing and umbra chooses a safe folder and asks first.
 - **It never corrupts the host.** Every write is **verify-or-rollback**: a file is only changed if the hidden data round-trips *and* the carrier stays valid. The content-scatter carrier only ever *appends* to front-anchored image formats (PNG/JPEG/GIF/BMP/WebP), so the original bytes remain an untouched prefix and the image still decodes.
+- **Survives deleted files.** Scattered payloads (content-scatter, xattr) are protected with **Reed-Solomon erasure coding** (~30% parity): the data is split into `k` data + `m` parity shards, one per file, and **any `k` of the `k + m` files reconstruct it** — so you can delete, edit, or re-save up to ~30% of the scattered files and still recover. A **health check** reports how many more files you can afford to lose.
 - **Post-quantum by design.** XChaCha20-Poly1305 + Argon2id, keys split with **information-theoretic** XOR secret sharing, and sealed to each holder with **ML-KEM-1024 (Kyber)**.
 - **Three keyholders, one vault.** umbra generates all 3 holder keys at once and seals them in a single encrypted **`vault.umbra`** file. You only remember one master passphrase.
 - **A fourth factor.** Recovery needs the vault **plus** the 4th-factor secret (the Umbra ID). No single party, and no single secret, can recover alone.
@@ -70,8 +71,8 @@ flowchart LR
 | `png` | a private PNG ancillary chunk | 🟢🟢 | **robust** (image stays valid) | all |
 | `zip` | the ZIP archive comment field | 🟢🟢 | **robust** (archive extracts) | all |
 | `pdf` | a PDF incremental-update object | 🟢🟢 | robust (lost on re-save) | all |
-| `content-scatter` | chunks appended across a folder's **images** | 🟢🟢🟢 | robust (lost if images re-saved) | all |
-| `xattr` | extended file attributes | 🟢🟢🟢 | stripped by email/zip | mac/linux |
+| `content-scatter` | Reed-Solomon shards across a folder's **images** | 🟢🟢🟢 | **redundant** (survives losing ~30% of files) | all |
+| `xattr` | Reed-Solomon shards in extended attributes | 🟢🟢🟢 | **redundant** across files (but stripped by email/zip) | mac/linux |
 | `timestamps` | nanosecond fraction of mtimes | 🟢🟢🟢🟢 | fragile (local only) | all |
 | `ntfs-ads` | NTFS alternate data streams | 🟢🟢🟢 | stripped off-NTFS | windows |
 
@@ -200,7 +201,7 @@ or with explicit authorization. The authors take no responsibility for misuse.
 
 ## 📄 License
 
-[MIT](LICENSE).
+[Apache-2.0](LICENSE).
 
 <div align="center">
 <img src="docs/umbra_logo.png" width="90" alt="umbra" />
