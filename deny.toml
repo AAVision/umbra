@@ -6,7 +6,12 @@
 # Fail the build on any dependency with a known RustSec security advisory.
 version = 2
 yanked = "warn"
-ignore = []
+ignore = [
+  # bincode 1.x is "unmaintained" (not a vulnerability). It's the package
+  # serialization format on disk; moving to bincode 2.x would change that wire
+  # format and break every already-hidden payload, so we stay on 1.x. Accepted.
+  "RUSTSEC-2025-0141",
+]
 
 [bans]
 # Flag duplicate crate versions and wildcard version requirements.

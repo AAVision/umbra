@@ -10,10 +10,15 @@
 //! `(k, m, total_len)` scheme, so any surviving `k` files are self-describing.
 
 use anyhow::{anyhow, Result};
-use reed_solomon_erasure::galois_8::ReedSolomon;
 
-/// Max total shards for GF(2^8) Reed-Solomon.
-pub const MAX_SHARDS: usize = 256;
+/// Max total shards supported by the backend.
+pub const MAX_SHARDS: usize = 32_768;
+/// Shards must be a multiple of this many bytes (reed-solomon-simd requirement).
+const ALIGN: usize = 64;
+
+fn round_up(n: usize, to: usize) -> usize {
+    n.div_ceil(to) * to
+}
 
 /// Pick `(k, m)` for `total_len` bytes given the per-shard capacity, the number of
 /// available file slots, and a target parity `ratio` (e.g. 0.30 for ~30%).
@@ -38,6 +43,7 @@ pub fn params(total_len: usize, shard_cap: usize, slots: usize, ratio: f64) -> R
 }
 
 /// Encode `data` into `k + m` equal-length shards (first `k` are data, rest parity).
+/// Every shard is the same length (a multiple of 64 bytes).
 pub fn encode(data: &[u8], k: usize, m: usize) -> Result<Vec<Vec<u8>>> {
     if k == 0 || m == 0 {
         return Err(anyhow!("fec: k and m must be >= 1"));
@@ -45,8 +51,10 @@ pub fn encode(data: &[u8], k: usize, m: usize) -> Result<Vec<Vec<u8>>> {
     if k + m > MAX_SHARDS {
         return Err(anyhow!("fec: too many shards ({})", k + m));
     }
-    let shard_size = data.len().div_ceil(k).max(1);
-    let mut shards: Vec<Vec<u8>> = Vec::with_capacity(k + m);
+    let shard_size = round_up(data.len().div_ceil(k).max(1), ALIGN);
+
+    // Build the k data (original) shards, zero-padded to equal length.
+    let mut originals: Vec<Vec<u8>> = Vec::with_capacity(k);
     for i in 0..k {
         let start = i * shard_size;
         let end = (start + shard_size).min(data.len());
@@ -54,13 +62,14 @@ pub fn encode(data: &[u8], k: usize, m: usize) -> Result<Vec<Vec<u8>>> {
         if start < data.len() {
             s[..end - start].copy_from_slice(&data[start..end]);
         }
-        shards.push(s);
+        originals.push(s);
     }
-    for _ in 0..m {
-        shards.push(vec![0u8; shard_size]);
-    }
-    let r = ReedSolomon::new(k, m).map_err(|e| anyhow!("fec init: {e}"))?;
-    r.encode(&mut shards).map_err(|e| anyhow!("fec encode: {e}"))?;
+
+    let recovery = reed_solomon_simd::encode(k, m, &originals)
+        .map_err(|e| anyhow!("fec encode: {e}"))?;
+
+    let mut shards = originals;
+    shards.extend(recovery);
     Ok(shards)
 }
 
@@ -68,7 +77,7 @@ pub fn encode(data: &[u8], k: usize, m: usize) -> Result<Vec<Vec<u8>>> {
 /// slot per shard index (`Some` if that shard survived, `None` if lost). Succeeds
 /// as long as at least `k` shards are present.
 pub fn decode(
-    mut present: Vec<Option<Vec<u8>>>,
+    present: Vec<Option<Vec<u8>>>,
     k: usize,
     m: usize,
     total_len: usize,
@@ -83,11 +92,35 @@ pub fn decode(
             have, k
         ));
     }
-    let r = ReedSolomon::new(k, m).map_err(|e| anyhow!("fec init: {e}"))?;
-    r.reconstruct(&mut present).map_err(|e| anyhow!("fec reconstruct: {e}"))?;
+
+    // Split surviving shards into originals (index < k) and recovery (index >= k).
+    let orig_present: Vec<(usize, &Vec<u8>)> = present[..k]
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.as_ref().map(|v| (i, v)))
+        .collect();
+    let rec_present: Vec<(usize, &Vec<u8>)> = present[k..]
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.as_ref().map(|v| (i, v)))
+        .collect();
+
+    // If every original shard survived, no decoding is needed.
+    let restored = if orig_present.len() == k {
+        std::collections::BTreeMap::new()
+    } else {
+        reed_solomon_simd::decode(k, m, orig_present.iter().copied(), rec_present.iter().copied())
+            .map_err(|e| anyhow!("fec reconstruct: {e}"))?
+    };
+
     let mut out = Vec::with_capacity(total_len);
-    for shard in present.into_iter().take(k) {
-        out.extend_from_slice(&shard.ok_or_else(|| anyhow!("fec: data shard missing after reconstruct"))?);
+    for i in 0..k {
+        match &present[i] {
+            Some(v) => out.extend_from_slice(v),
+            None => out.extend_from_slice(
+                restored.get(&i).ok_or_else(|| anyhow!("fec: data shard {i} missing after reconstruct"))?,
+            ),
+        }
     }
     out.truncate(total_len);
     Ok(out)
